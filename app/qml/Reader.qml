@@ -18,6 +18,7 @@ Rectangle {
     signal close()
     signal reloadRequested()
     signal respond(string kind)
+    signal respondTo(string kind, int messageId)
     signal contact(string address, string name)     // a name or address was clicked
     signal openAttachment(int id)
     signal saveAttachment(int id, string name)
@@ -97,6 +98,11 @@ Rectangle {
         else if (path === "attachment" && q.do === "saveall") root.saveAttachments(q.ids.split(",").map(Number))
         else if (path === "ai" && q.do === "original") { showTr = false; aiPanel.trShown = false; rerender() }
         else if (path === "ai" && q.do === "attsum") aiPanel.summarizeAttachment(Number(q.id), attachmentName(Number(q.id)))
+        else if (path === "respond" && ["reply", "replyAll", "forward"].indexOf(q.kind) >= 0
+                 && (lastMessages || []).some(m => m.id === Number(q.id)))
+            root.respondTo(q.kind, Number(q.id))
+        else if (path === "message" && (lastMessages || []).some(m => m.id === Number(q.id)))
+            web.runJavaScript("(function(){var e=document.getElementById('message-" + Number(q.id) + "');if(e){e.open=true;requestAnimationFrame(()=>{e.querySelectorAll('iframe').forEach(fit);e.scrollIntoView({block:'start'});e.querySelector('summary').focus({preventScroll:true})})}})()")
     }
     function css(c) { return String(c) }
     function fontStack() { return (Theme.font ? "'" + Theme.font + "'," : "") + "sans-serif" }
@@ -160,6 +166,9 @@ Rectangle {
         let parts = []
         const firstUnread = msgs.find(m => initialUnread.indexOf(m.id) >= 0)
         const target = firstUnread || msgs[msgs.length - 1]
+        const byHeader = Object.create(null)
+        for (const message of msgs)
+            if (message.messageId) byHeader[message.messageId] = message
         for (const m of msgs) {
             const isNew = initialUnread.indexOf(m.id) >= 0
             const messageId = "message-" + m.id
@@ -185,6 +194,18 @@ Rectangle {
                 .filter(r => (r[1] || []).length)
                 .map(r => "<span class='rcpt'><span class='lbl'>" + r[0] + ":</span> " + people(r[1]) + "</span>")
                 .join("")
+            // References is ordered from root to direct parent. Never substitute
+            // an older ancestor when the explicit In-Reply-To is unavailable.
+            const refs = m.references || []
+            const parentHeader = m.inReplyTo || (refs.length ? refs[refs.length - 1] : "")
+            const parent = parentHeader ? byHeader[parentHeader] : null
+            const context = parent && parent.id !== m.id
+                ? "<div class='reply-context'><a href='" + appLink + "message?id=" + parent.id + "'>"
+                    + esc(qsTr("In reply to %1").arg(parent.from)) + " · "
+                    + esc(new Date(parent.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm")) + " ↗</a></div>"
+                : parentHeader ? "<div class='reply-context'>" + esc(qsTr("Original message is not available in this conversation")) + "</div>" : ""
+            const actions = [["reply", qsTr("Reply")], ["replyAll", qsTr("Reply all")], ["forward", qsTr("Forward")]]
+                .map(a => "<a href='" + appLink + "respond?kind=" + a[0] + "&id=" + m.id + "'>" + esc(a[1]) + "</a>").join("")
             if (firstUnread && m.id === firstUnread.id)
                 parts.push("<div class='new-marker'>" + esc(qsTr("New messages")) + "</div>")
             parts.push("<details class='msg" + (isNew ? " is-new" : "") + "' id='" + messageId + "'" + (expanded ? " open" : "") + "><summary>"
@@ -197,8 +218,8 @@ Rectangle {
                 + (fromName ? " " + personLink(m.fromAddr, fromName, "addr", "<" + m.fromAddr + ">") : "") + "</div>"
                 + "<span class='date'>" + esc(new Date(m.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm")) + "</span></div>"
                 + (recipients ? "<div class='to'>" + recipients + "</div>" : "") + "</header>"
-                + banner + "<div class='paper'><iframe data-plain='" + (!tr && !m.html) + "' data-translated='" + !!tr + "' sandbox='allow-same-origin allow-popups' srcdoc=\"" + esc(doc) + "\"></iframe></div>"
-                + files + "</details>")
+                + context + banner + "<div class='paper'><iframe data-plain='" + (!tr && !m.html) + "' data-translated='" + !!tr + "' sandbox='allow-same-origin allow-popups' srcdoc=\"" + esc(doc) + "\"></iframe></div>"
+                + files + "<nav class='message-actions' aria-label='" + esc(qsTr("Actions for this message")) + "'>" + actions + "</nav></details>")
         }
         const subject = msgs.length ? esc(msgs[msgs.length - 1].subject) : ""
         const page = "<!doctype html><html><head><meta charset='utf-8'><style>"
@@ -210,6 +231,9 @@ Rectangle {
             + "details[open]>summary{margin-bottom:14px}details[open]>summary .preview{display:none}"
             + ".new-label,.new-marker{color:" + css(Theme.accent) + ";font-size:12px;font-weight:600}.new-label{margin-right:12px}.new-marker{border-bottom:2px solid " + css(Theme.accent) + ";padding:16px 0 8px}"
             + ".reader-controls{display:flex;gap:12px;margin-bottom:12px}.reader-controls button{font:inherit;font-size:12px;color:" + css(Theme.text) + ";background:" + css(Theme.surface) + ";border:1px solid " + css(Theme.border) + ";border-radius:5px;padding:6px 10px;cursor:pointer}"
+            + ".reply-context{font-size:12px;color:" + css(Theme.textMuted) + ";margin:0 0 12px}.reply-context a{color:" + css(Theme.accent) + "}"
+            + ".message-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}.message-actions a{font-size:13px;padding:6px 10px;border:1px solid " + css(Theme.border) + ";border-radius:5px}"
+            + ".message-actions a:hover{background:" + css(Theme.hover) + "}.reply-context a:hover{text-decoration:underline}.message-actions a:focus-visible,.reply-context a:focus-visible{outline:2px solid " + css(Theme.accent) + ";outline-offset:2px}"
             + "header{font-size:14px;margin-bottom:10px}.addr,.to{color:" + css(Theme.textMuted) + ";font-size:12px}"
             + ".top{display:flex;justify-content:space-between;gap:16px;align-items:baseline}"
             + ".date{flex:none;color:" + css(Theme.textMuted) + ";font-size:12px}"
@@ -302,9 +326,9 @@ Rectangle {
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             spacing: 4
-            IconButton { icon: "reply"; tip: qsTr("Reply (R)"); onClicked: root.respond("reply") }
-            IconButton { icon: "reply-all"; tip: qsTr("Reply all (A)"); onClicked: root.respond("replyAll") }
-            IconButton { icon: "forward"; tip: qsTr("Forward (F)"); onClicked: root.respond("forward") }
+            IconButton { icon: "reply"; tip: qsTr("Reply to latest message (R)"); onClicked: root.respond("reply") }
+            IconButton { icon: "reply-all"; tip: qsTr("Reply all to latest message (A)"); onClicked: root.respond("replyAll") }
+            IconButton { icon: "forward"; tip: qsTr("Forward latest message (F)"); onClicked: root.respond("forward") }
         }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
     }

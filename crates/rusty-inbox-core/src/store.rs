@@ -270,6 +270,8 @@ pub struct MessageRow {
     pub folder_role: Option<String>,
     pub uid: u32,
     pub message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
     pub subject: String,
     pub from_name: Option<String>,
     pub from_addr: String,
@@ -923,7 +925,7 @@ impl Store {
         let mut st = db.prepare(
             "SELECT m.id,m.account,m.folder_id,f.role,m.uid,m.message_id,m.subject,m.from_name,m.from_addr,m.to_json,
                     m.cc_json,m.bcc_json,m.reply_to_json,m.date_ms,m.seen,m.flagged,m.preview,m.body_text,m.body_html,
-                    m.body_fetched,m.has_attachments
+                     m.body_fetched,m.has_attachments,m.in_reply_to,m.refs
              FROM messages m JOIN folders f ON f.id=m.folder_id WHERE m.thread_id=?1 ORDER BY m.date_ms",
         )?;
         let mut rows: Vec<MessageRow> = st
@@ -938,6 +940,13 @@ impl Store {
                     folder_role: r.get(3)?,
                     uid: r.get(4)?,
                     message_id: r.get(5)?,
+                    in_reply_to: r.get(21)?,
+                    references: r
+                        .get::<_, Option<String>>(22)?
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect(),
                     subject: r.get(6)?,
                     from_name: r.get(7)?,
                     from_addr: r.get(8)?,
@@ -1681,6 +1690,24 @@ mod tests {
             category: "personal".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn thread_messages_include_reply_headers() {
+        let s = Store::in_memory().unwrap();
+        acct(&s);
+        let inbox = s.upsert_folder("user@example.com", "INBOX", "Inbox", Some("/"), Some("inbox"), true).unwrap();
+        s.insert_message(&msg(inbox, 1, "<root@x>", None, "Plan", 1000)).unwrap();
+        let mut reply = msg(inbox, 2, "<reply@x>", Some("<root@x>"), "Re: Plan", 2000);
+        reply.refs = vec!["<older@x>".into(), "<root@x>".into()];
+        s.insert_message(&reply).unwrap();
+        let tid = s.thread_rows(&ListFilter::Search("Plan".into()), 1).unwrap()[0].thread_id;
+        let rows = s.thread_messages(tid).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].in_reply_to.is_none());
+        assert!(rows[0].references.is_empty());
+        assert_eq!(rows[1].in_reply_to.as_deref(), Some("<root@x>"));
+        assert_eq!(rows[1].references, ["<older@x>", "<root@x>"]);
     }
 
     #[test]

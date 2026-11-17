@@ -717,6 +717,7 @@ ApplicationWindow {
                     function onClose() { win.closeThread() }
                     function onReloadRequested() { if (win.openId >= 0) backend.open_thread(win.openId) }
                     function onRespond(kind) { win.respond(kind) }
+                    function onRespondTo(kind, messageId) { win.compose(kind, messageId) }
                     function onContact(address, name) { contactCard.show(address, name) }
                     function onOpenAttachment(id) { win.openAttachment(id) }
                     function onSaveAttachment(id, name) { win.saveAttachment(id, name) }

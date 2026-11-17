@@ -10,6 +10,7 @@ let html;
 const folding = vm.createContext({});
 vm.runInContext(fs.readFileSync("app/qml/QuoteFolding.js", "utf8"), folding);
 const context = vm.createContext({
+    appLink: "https://rusty-inbox.invalid/",
     QuoteFolding: folding,
     initialUnread: null, lastMessages: null, translated: null, showTr: false,
     aiPanel: { sync() {}, trReady: false },
@@ -76,4 +77,39 @@ context.sparkSvg = "";
 vm.runInContext("String.prototype.arg = function(value) { return this.replace('%1', value); }", context);
 run([messages[0]]);
 assert.match(html, /data-translated='true'/, "translations bypass quote detection");
+
+context.translated = null;
+context.showTr = false;
+const branch = messages.map((m, i) => ({ ...m, messageId: `<${i + 1}@example>` }));
+branch[1].inReplyTo = branch[0].messageId;
+branch[2].inReplyTo = branch[0].messageId; // not the immediately preceding message
+run(branch);
+assert.equal((html.match(/message\?id=1/g) || []).length, 2);
+assert.doesNotMatch(html, /message\?id=2/);
+for (const message of branch) {
+    for (const kind of ["reply", "replyAll", "forward"])
+        assert.ok(html.includes(`respond?kind=${kind}&id=${message.id}`));
+}
+run([branch[0], { ...branch[2], inReplyTo: "", references: ["<missing>", branch[0].messageId] }]);
+assert.match(html, /message\?id=1/);
+run([branch[0], { ...branch[2], inReplyTo: "<missing>", references: [branch[0].messageId] }]);
+assert.doesNotMatch(html, /message\?id=1/, "missing direct parent must not link to an ancestor");
+assert.match(html, /Original message is not available/);
+run(messages);
+assert.doesNotMatch(html, /class='reply-context'/, "no inference from chronology");
+
+// Verify that actions route the actual message ID, and reject forged targets.
+vm.runInContext(source.slice(source.indexOf("    function query("),
+    source.indexOf("    function css(")), context);
+const responses = [];
+context.root = { respondTo(kind, id) { responses.push([kind, id]); } };
+context.followAppLink(context.appLink + "respond?kind=replyAll&id=1");
+context.followAppLink(context.appLink + "respond?kind=reply&id=999");
+context.followAppLink(context.appLink + "respond?kind=delete&id=1");
+assert.deepEqual(responses, [["replyAll", 1]]);
+let jump;
+context.web.runJavaScript = code => { jump = code; };
+context.followAppLink(context.appLink + "message?id=1");
+assert.match(jump, /message-1/);
+new vm.Script(jump);
 console.log("Reader rendering tests passed.");

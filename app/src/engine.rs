@@ -695,6 +695,9 @@ fn percent_decode(s: &str) -> String {
 pub fn message_json(m: &MessageRow) -> Value {
     json!({
         "id": m.id,
+        "messageId": m.message_id,
+        "inReplyTo": m.in_reply_to,
+        "references": m.references,
         "subject": m.subject,
         "from": m.from_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| m.from_addr.clone()),
         "fromAddr": m.from_addr,
@@ -804,6 +807,20 @@ pub fn messages_json(thread_id: i64) -> Value {
 mod tests {
     use super::*;
     use rusty_inbox_core::store::NewMessage;
+
+    #[test]
+    fn reader_json_includes_reply_headers() {
+        let m = MessageRow {
+            message_id: Some("<reply@x>".into()),
+            in_reply_to: Some("<parent@x>".into()),
+            references: vec!["<root@x>".into(), "<parent@x>".into()],
+            ..Default::default()
+        };
+        let value = message_json(&m);
+        assert_eq!(value["messageId"], "<reply@x>");
+        assert_eq!(value["inReplyTo"], "<parent@x>");
+        assert_eq!(value["references"], json!(["<root@x>", "<parent@x>"]));
+    }
 
     fn seeded() -> Store {
         let s = Store::in_memory().unwrap();
