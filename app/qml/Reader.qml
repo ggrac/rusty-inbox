@@ -99,10 +99,15 @@ Rectangle {
     function css(c) { return String(c) }
     function fontStack() { return (Theme.font ? "'" + Theme.font + "'," : "") + "sans-serif" }
     function loading() {
+        renderVersion++
+        lastMessages = null
+        initialUnread = null
         web.loadHtml("<html><body style=\"margin:0;background:" + css(Theme.window) + ";color:" + css(Theme.textMuted)
             + ";font-family:" + fontStack() + ";padding:40px\">" + qsTr("Loading…") + "</body></html>")
     }
     property var lastMessages: null
+    property var initialUnread: null
+    property int renderVersion: 0
     function rerender() { if (lastMessages) showMessages(lastMessages) }
     Connections {
         target: Theme
@@ -111,11 +116,30 @@ Rectangle {
     }
 
     function showMessages(msgs) {
+        const version = ++renderVersion
+        if (lastMessages) {
+            web.runJavaScript("(function(){var cards=Array.from(document.querySelectorAll('details.msg'));var anchor=cards.find(e=>e.getBoundingClientRect().bottom>0);return {open:cards.filter(e=>e.open).map(e=>e.id),anchor:anchor?anchor.id:'',offset:anchor?anchor.getBoundingClientRect().top:0,y:window.scrollY}})()", function(state) {
+                if (version === renderVersion) renderMessages(msgs, state)
+            })
+        } else {
+            renderMessages(msgs, null)
+        }
+    }
+
+    function renderMessages(msgs, state) {
+        if (initialUnread === null)
+            initialUnread = msgs.filter(m => m.seen === false).map(m => m.id)
         lastMessages = msgs
         aiPanel.sync(msgs)
         if (translated && !aiPanel.trReady) { translated = null; showTr = false }
         let parts = []
+        const firstUnread = msgs.find(m => initialUnread.indexOf(m.id) >= 0)
+        const target = firstUnread || msgs[msgs.length - 1]
         for (const m of msgs) {
+            const isNew = initialUnread.indexOf(m.id) >= 0
+            const messageId = "message-" + m.id
+            const expanded = state && state.open ? state.open.indexOf(messageId) >= 0
+                : isNew || (target && m.id === target.id)
             const tr = translated && showTr && m.id === translated.id ? translated : null
             const body = tr
                 ? "<div dir='auto' style='white-space:pre-wrap;font-size:14px;line-height:1.5'>" + esc(tr.text) + "</div>"
@@ -136,21 +160,31 @@ Rectangle {
                 .filter(r => (r[1] || []).length)
                 .map(r => "<span class='rcpt'><span class='lbl'>" + r[0] + ":</span> " + people(r[1]) + "</span>")
                 .join("")
-            parts.push("<section class='msg'><header><div class='top'><div class='from'>"
+            if (firstUnread && m.id === firstUnread.id)
+                parts.push("<div class='new-marker'>" + esc(qsTr("New messages")) + "</div>")
+            parts.push("<details class='msg" + (isNew ? " is-new" : "") + "' id='" + messageId + "'" + (expanded ? " open" : "") + "><summary>"
+                + "<span class='summary-from'>" + esc(m.from) + "</span>"
+                + (isNew ? "<span class='new-label'>" + esc(qsTr("New")) + "</span>" : "")
+                + "<span class='date'>" + esc(new Date(m.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm")) + "</span>"
+                + "<span class='preview'>" + esc((m.preview || m.text || "").replace(/\s+/g, " ").substring(0, 160)) + "</span>"
+                + "</summary><header><div class='top'><div class='from'>"
                 + personLink(m.fromAddr, fromName, "who", m.from)
                 + (fromName ? " " + personLink(m.fromAddr, fromName, "addr", "<" + m.fromAddr + ">") : "") + "</div>"
                 + "<span class='date'>" + esc(new Date(m.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm")) + "</span></div>"
                 + (recipients ? "<div class='to'>" + recipients + "</div>" : "") + "</header>"
                 + banner + "<div class='paper'><iframe sandbox='allow-same-origin allow-popups' srcdoc=\"" + esc(doc) + "\"></iframe></div>"
-                + files + "</section>")
+                + files + "</details>")
         }
         const subject = msgs.length ? esc(msgs[msgs.length - 1].subject) : ""
         const page = "<!doctype html><html><head><meta charset='utf-8'><style>"
             + "body{margin:0;padding:18px 32px 40px;font-family:" + fontStack() + ";background:" + css(Theme.window) + ";color:" + css(Theme.text) + "}"
             + "h1{font-size:22px;font-weight:600;margin:0 0 14px;unicode-bidi:plaintext;color:" + css(Theme.textStrong) + "}"
-            + ".msg{border-bottom:1px solid " + css(Theme.border) + ";padding:14px 0;animation:in .22s cubic-bezier(.2,.8,.2,1) both}"
-            + ".msg:nth-of-type(2){animation-delay:.03s}.msg:nth-of-type(3){animation-delay:.06s}"
-            + "@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}"
+            + ".msg{border-bottom:1px solid " + css(Theme.border) + ";padding:14px 0}"
+            + "summary{cursor:pointer;padding:4px;border-radius:4px}summary:focus-visible,button:focus-visible{outline:2px solid " + css(Theme.accent) + ";outline-offset:3px}"
+            + ".summary-from{font-weight:600;margin-right:12px}summary .date{float:right}.preview{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:" + css(Theme.textMuted) + ";font-size:13px;margin:6px 0 0 18px}"
+            + "details[open]>summary{margin-bottom:14px}details[open]>summary .preview{display:none}"
+            + ".new-label,.new-marker{color:" + css(Theme.accent) + ";font-size:12px;font-weight:600}.new-label{margin-right:12px}.new-marker{border-bottom:2px solid " + css(Theme.accent) + ";padding:16px 0 8px}"
+            + ".reader-controls{display:flex;gap:12px;margin-bottom:12px}.reader-controls button{font:inherit;font-size:12px;color:" + css(Theme.text) + ";background:" + css(Theme.surface) + ";border:1px solid " + css(Theme.border) + ";border-radius:5px;padding:6px 10px;cursor:pointer}"
             + "header{font-size:14px;margin-bottom:10px}.addr,.to{color:" + css(Theme.textMuted) + ";font-size:12px}"
             + ".top{display:flex;justify-content:space-between;gap:16px;align-items:baseline}"
             + ".date{flex:none;color:" + css(Theme.textMuted) + ";font-size:12px}"
@@ -171,9 +205,18 @@ Rectangle {
             + ".att .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}.att .size{color:" + css(Theme.textMuted) + ";font-size:11px}"
             + ".att.busy{opacity:.6;pointer-events:none}.att.busy .open svg{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}"
             + "a.saveall{display:inline-flex;align-items:center;gap:5px;color:" + css(Theme.accent) + ";cursor:pointer}a.saveall svg{color:" + css(Theme.accent) + "}a.saveall:hover{text-decoration:underline}"
-            + "</style></head><body><h1>" + subject + "</h1>" + parts.join("")
+            + "</style></head><body><h1>" + subject + "</h1>"
+            + "<nav class='reader-controls' aria-label='" + esc(qsTr("Conversation display")) + "'><button id='expand-all'>" + esc(qsTr("Expand all")) + "</button><button id='collapse-older'>" + esc(qsTr("Collapse older messages")) + "</button></nav>" + parts.join("")
             + "<script>function fit(f){try{f.style.height=f.contentDocument.documentElement.scrollHeight+'px'}catch(e){}}"
-            + "document.querySelectorAll('iframe').forEach(f=>{f.onload=()=>{fit(f);setTimeout(()=>fit(f),500);setTimeout(()=>fit(f),2000)}})</script>"
+            + "var saved=" + JSON.stringify(state || null).replace(/</g, "\\u003c") + ";"
+            + "var target=document.getElementById(" + JSON.stringify(target ? "message-" + target.id : "") + ");"
+            + "function place(){var a=saved&&document.getElementById(saved.anchor);if(a)window.scrollBy(0,a.getBoundingClientRect().top-saved.offset);else if(saved)window.scrollTo(0,saved.y);else if(target)target.scrollIntoView();}"
+            + "function resize(f){var cards=Array.from(document.querySelectorAll('details.msg'));var a=cards.find(e=>e.getBoundingClientRect().bottom>0);var y=a?a.getBoundingClientRect().top:0;fit(f);if(a)window.scrollBy(0,a.getBoundingClientRect().top-y);}"
+            + "document.querySelectorAll('iframe').forEach(f=>{f.onload=()=>{resize(f);setTimeout(()=>resize(f),500);setTimeout(()=>resize(f),2000);try{new ResizeObserver(()=>resize(f)).observe(f.contentDocument.body)}catch(e){}}});"
+            + "document.querySelectorAll('details.msg').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)d.querySelectorAll('iframe').forEach(fit)}));"
+            + "document.getElementById('expand-all').onclick=()=>document.querySelectorAll('details.msg').forEach(d=>d.open=true);"
+            + "document.getElementById('collapse-older').onclick=()=>document.querySelectorAll('details.msg').forEach(d=>d.open=d.classList.contains('is-new')||d===target);"
+            + "requestAnimationFrame(()=>{document.querySelectorAll('details[open] iframe').forEach(fit);place()});</script>"
             + "</body></html>"
         web.loadHtml(page, "about:blank")
     }

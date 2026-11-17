@@ -702,6 +702,8 @@ pub fn message_json(m: &MessageRow) -> Value {
         "cc": m.cc,
         "bcc": m.bcc,
         "date": m.date_ms,
+        "seen": m.seen,
+        "preview": m.preview,
         "html": m.body_html,
         "text": m.body_text,
         "fetched": m.body_fetched,
