@@ -4,7 +4,7 @@
 //! prompt-injection guard.
 
 use super::compose::GUARD;
-use super::{clean_text, clip, extract_json, render_thread, Lang, MailForAi};
+use super::{clean_text, clip, extract_json, render_thread, render_thread_with_sources, Lang, MailForAi};
 use crate::chat::Message;
 use crate::ChatRequest;
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,18 @@ fn me_line(me: &str) -> String {
 pub struct ThreadSummary {
     /// 1–3 sentences
     pub summary: String,
+    #[serde(default)]
+    pub sources: Vec<i64>,
+    #[serde(default)]
+    pub developments: Vec<SummaryPoint>,
     pub actions: Vec<ActionItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SummaryPoint {
+    pub text: String,
+    #[serde(default)]
+    pub sources: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -59,6 +70,25 @@ pub struct ActionItem {
     /// as written or as a date, empty when none
     #[serde(default)]
     pub due: String,
+    #[serde(default)]
+    pub sources: Vec<i64>,
+}
+
+impl ThreadSummary {
+    /// Check link destinations, not the factual correctness of the model's claims.
+    pub fn retain_sources(&mut self, allowed: &[i64]) {
+        self.sources.retain(|id| allowed.contains(id));
+        for point in &mut self.developments {
+            point.sources.retain(|id| allowed.contains(id));
+        }
+        for action in &mut self.actions {
+            action.sources.retain(|id| allowed.contains(id));
+        }
+    }
+}
+
+pub fn summary_source_ids(thread: &[MailForAi]) -> Vec<i64> {
+    render_thread_with_sources(thread, THREAD_PER_MESSAGE, THREAD_TOTAL).1
 }
 
 pub fn summarize_thread(thread: &[MailForAi], me: &str, lang: &Lang) -> ChatRequest {
@@ -69,17 +99,39 @@ pub fn summarize_thread(thread: &[MailForAi], me: &str, lang: &Lang) -> ChatRequ
          otherwise the person's name; empty when unclear) and the due date exactly as written in the email, or as \
          YYYY-MM-DD when the email gives a clear date (empty when there is none; never guess a date). Use only what \
          the conversation says; do not invent tasks, people or dates. At most 8 action items; an empty list when \
-         there are none. Answer with JSON only: \
-         {{\"summary\": \"...\", \"actions\": [{{\"task\": \"...\", \"owner\": \"...\", \"due\": \"...\"}}]}}\n{}\n{GUARD}",
+          there are none. List only still-pending tasks: later replies may complete, cancel or supersede earlier \
+          requests. Do not assume completion merely from an acknowledgement. Also give at most 4 developments: \
+          concrete decisions or changes in the most recent messages, not a repetition of old history. \
+          For the summary, each development and each task, provide sources: an array of at most 4 numeric \
+          Source-ID values from the supplied conversation that support that claim. Include later messages \
+          needed to explain a change. Never invent a Source-ID. Use [] if no supporting source is available. \
+          The input may be shortened; do not claim to have reviewed omitted content. Answer with JSON only: \
+          {{\"summary\": \"...\", \"sources\": [123], \"developments\": [{{\"text\": \"...\", \"sources\": [123]}}], \
+          \"actions\": [{{\"task\": \"...\", \"owner\": \"...\", \"due\": \"...\", \"sources\": [123]}}]}}\n{}\n{GUARD}",
         me_line(me),
         lang.instruction()
     );
     let user = format!("CONVERSATION (oldest first):\n{}", render_thread(thread, THREAD_PER_MESSAGE, THREAD_TOTAL));
-    request(system, user, true, Some(1200))
+    request(system, user, true, Some(2000))
 }
 
 fn text_field(v: &Value) -> String {
     v.as_str().map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn source_ids(value: Option<&Value>) -> Vec<i64> {
+    let mut ids = Vec::new();
+    if let Some(array) = value.and_then(Value::as_array) {
+        for id in array.iter().filter_map(Value::as_i64).filter(|id| *id > 0) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            if ids.len() == 4 {
+                break;
+            }
+        }
+    }
+    ids
 }
 
 pub fn parse_summary(answer: &str) -> Option<ThreadSummary> {
@@ -106,13 +158,28 @@ pub fn parse_summary(answer: &str) -> Option<ThreadSummary> {
                         task,
                         owner: x.get("owner").map(text_field).unwrap_or_default(),
                         due: x.get("due").map(text_field).unwrap_or_default(),
+                        sources: source_ids(x.get("sources")),
                     })
                 })
                 .take(8)
                 .collect()
         })
         .unwrap_or_default();
-    Some(ThreadSummary { summary, actions })
+    let developments = o
+        .get("developments")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let text = text_field(item.get("text")?);
+                    (!text.is_empty()).then(|| SummaryPoint { text, sources: source_ids(item.get("sources")) })
+                })
+                .take(4)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ThreadSummary { summary, sources: source_ids(o.get("sources")), developments, actions })
 }
 
 /// Feature 8: Translate a received message into `target`. Answer = plain text translation.
@@ -489,8 +556,13 @@ mod tests {
         assert_eq!(
             s.actions,
             vec![
-                ActionItem { task: "Send the report".into(), owner: "you".into(), due: "Friday".into() },
-                ActionItem { task: "Book a room".into(), owner: "".into(), due: "".into() },
+                ActionItem {
+                    task: "Send the report".into(),
+                    owner: "you".into(),
+                    due: "Friday".into(),
+                    ..Default::default()
+                },
+                ActionItem { task: "Book a room".into(), owner: "".into(), due: "".into(), ..Default::default() },
                 ActionItem { task: "Call Sam".into(), ..Default::default() },
             ]
         );
@@ -509,6 +581,38 @@ mod tests {
         let items: Vec<String> = (0..12).map(|i| format!("{{\"task\": \"t{i}\"}}")).collect();
         let s = parse_summary(&format!("{{\"summary\": \"s\", \"actions\": [{}]}}", items.join(","))).unwrap();
         assert_eq!(s.actions.len(), 8);
+    }
+
+    #[test]
+    fn summary_sources_are_bounded_and_checked() {
+        let answer = r#"{
+            "summary": "The deadline changed.",
+            "sources": [1, 1, 2, -1, 0, "3", 3.5, 999],
+            "developments": [{"text": "Now Friday.", "sources": [2, 999]}, {"text": " "}],
+            "actions": [{"task": "Send it.", "sources": [1, 999]}]
+        }"#;
+        let mut summary = parse_summary(answer).unwrap();
+        assert_eq!(summary.sources, [1, 2, 999]);
+        assert_eq!(summary.developments.len(), 1);
+        summary.retain_sources(&[1, 2]);
+        assert_eq!(summary.sources, [1, 2]);
+        assert_eq!(summary.developments[0].sources, [2]);
+        assert_eq!(summary.actions[0].sources, [1]);
+        assert_eq!(source_ids(Some(&serde_json::json!([1, 2, 3, 4, 5]))), [1, 2, 3, 4]);
+        let legacy = parse_summary(r#"{"summary":"Old format","actions":["Call Ana"]}"#).unwrap();
+        assert!(legacy.sources.is_empty() && legacy.developments.is_empty() && legacy.actions[0].sources.is_empty());
+    }
+
+    #[test]
+    fn summary_only_links_to_messages_in_the_bounded_prompt() {
+        let thread: Vec<_> = (1..=40).map(|id| mail(id, "Ana", &"x".repeat(9000))).collect();
+        let allowed = summary_source_ids(&thread);
+        assert!(!allowed.contains(&1));
+        assert!(allowed.contains(&40));
+        let request = summarize_thread(&thread, "", &Lang::Auto);
+        assert!(request.messages[0].content.contains("Source-ID: 40\n"));
+        assert!(!request.messages[0].content.contains("Source-ID: 1\n"));
+        assert!(request.system.contains("still-pending") && request.system.contains("supersede"));
     }
 
     #[test]

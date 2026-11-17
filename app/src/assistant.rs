@@ -113,6 +113,7 @@ use serde_json::{json, Value};
 /// Turns the model's full answer into the result JSON sent to QML (or a message for the user).
 type Finish = Box<dyn FnOnce(&str) -> Result<Value, String> + Send>;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -525,12 +526,17 @@ impl qobject::Assistant {
             Box::new(move || {
                 let l = load_thread(message_id, THREAD_MESSAGES)?;
                 let req = fr::summarize_thread(&l.mails, &l.me(), &ai::lang());
+                let allowed = fr::summary_source_ids(&l.mails);
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                req.messages[0].content.hash(&mut hash);
+                let version = format!("sourced-v1:{:x}", hash.finish());
                 Ok(Prepared {
                     req,
                     stream: false,
-                    cache_key: Some(cache_key("summary", &l, "")),
-                    finish: Box::new(|answer| {
-                        let s = fr::parse_summary(answer).ok_or_else(unreadable)?;
+                    cache_key: Some(cache_key("summary", &l, &version)),
+                    finish: Box::new(move |answer| {
+                        let mut s = fr::parse_summary(answer).ok_or_else(unreadable)?;
+                        s.retain_sources(&allowed);
                         let mut v = serde_json::to_value(&s).map_err(|e| e.to_string())?;
                         v["feature"] = json!("summary");
                         Ok(v)

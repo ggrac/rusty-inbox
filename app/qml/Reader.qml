@@ -102,7 +102,11 @@ Rectangle {
                  && (lastMessages || []).some(m => m.id === Number(q.id)))
             root.respondTo(q.kind, Number(q.id))
         else if (path === "message" && (lastMessages || []).some(m => m.id === Number(q.id)))
-            web.runJavaScript("(function(){var e=document.getElementById('message-" + Number(q.id) + "');if(e){e.open=true;requestAnimationFrame(()=>{e.querySelectorAll('iframe').forEach(fit);e.scrollIntoView({block:'start'});e.querySelector('summary').focus({preventScroll:true})})}})()")
+            jumpMessage(Number(q.id))
+    }
+    function jumpMessage(id) {
+        if (!(lastMessages || []).some(m => m.id === Number(id))) return
+        web.runJavaScript("(function(){var e=document.getElementById('message-" + Number(id) + "');if(e){e.open=true;requestAnimationFrame(()=>{e.querySelectorAll('iframe').forEach(fit);e.scrollIntoView({block:'start'});e.querySelector('summary').focus({preventScroll:true})})}})()")
     }
     function css(c) { return String(c) }
     function fontStack() { return (Theme.font ? "'" + Theme.font + "'," : "") + "sans-serif" }
@@ -392,6 +396,7 @@ Rectangle {
         onTranslationReady: (tr) => { root.translated = tr; root.showTr = true; aiPanel.trShown = true; root.rerender() }
         onToggleTranslation: { root.showTr = !root.showTr; aiPanel.trShown = root.showTr; root.rerender() }
         onAttachmentBusy: (id, busy) => root.setBusy(id, busy)
+        onOpenMessage: (id) => root.jumpMessage(id)
     }
     Shortcut {
         sequence: "Shift+S"

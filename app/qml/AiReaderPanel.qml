@@ -19,6 +19,7 @@ Item {
     signal translationReady(var tr)        // {id, text, target}
     signal toggleTranslation()
     signal attachmentBusy(int id, bool busy)
+    signal openMessage(int messageId)
 
     readonly property int newestId: messages.length ? messages[messages.length - 1].id : 0
     // per feature: {state: idle|loading|done|error, id, partial, data, error}
@@ -53,6 +54,10 @@ Item {
         return String(m.text || String(m.html || "").replace(/<[^>]*>/g, "")).length
     }
     function bodyReady(m) { return !!(m && (m.fetched || m.text || m.html)) }
+    function sourceLabel(id) {
+        const message = messages.find(m => m.id === Number(id))
+        return message ? message.from + " · " + new Date(message.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm") : ""
+    }
 
     Assistant {
         id: ai
@@ -119,6 +124,10 @@ Item {
 
     // ---- a conversation was shown (or got its bodies) ------------------------------------------------
     function sync(msgs) {
+        const before = messages.slice(-12)
+        const after = msgs.slice(-12)
+        const summaryInputChanged = before.length !== after.length || before.some((m, i) =>
+            m.id !== after[i].id || (m.text || m.html || m.preview || "") !== (after[i].text || after[i].html || after[i].preview || ""))
         messages = msgs
         aiOn = enabled()
         const key = msgs.length ? msgs[0].id + ":" + msgs[msgs.length - 1].id : ""
@@ -129,6 +138,10 @@ Item {
             trShown = false
             convKey = key
             autoDone = false
+        } else if (summaryInputChanged && ["loading", "done"].indexOf(stateOf("summary")) >= 0) {
+            // A cached header-only summary must not survive the arrival of full bodies.
+            dismiss("summary")
+            if (ai.feature_on("aiAutoSummary") && msgs.length && bodyReady(msgs[msgs.length - 1])) summarize()
         }
         if (!autoDone && msgs.length && bodyReady(msgs[msgs.length - 1])) {
             autoDone = true
@@ -198,6 +211,37 @@ Item {
         Text { width: parent.width - retryBtn.width - 12; text: parent.message; wrapMode: Text.Wrap; font.pixelSize: 13; color: Theme.danger; anchors.verticalCenter: parent.verticalCenter }
         AiButton { id: retryBtn; text: qsTr("Retry"); primary: true; anchors.verticalCenter: parent.verticalCenter; onClicked: parent.retry() }
     }
+    component SourceLinks: Column {
+        id: links
+        property var sourceIds: []
+        readonly property var availableIds: (sourceIds || []).filter(id => root.messages.some(m => m.id === Number(id)))
+        width: parent ? parent.width : 0
+        spacing: 4
+        Text {
+            visible: parent.availableIds.length === 0
+            text: qsTr("No linked source — verify in the conversation")
+            width: parent.width
+            wrapMode: Text.Wrap
+            font.pixelSize: 11
+            color: Theme.textMuted
+        }
+        Flow {
+            width: parent.width
+            spacing: 6
+            Repeater {
+                model: links.availableIds
+                delegate: Button {
+                    required property var modelData
+                    required property int index
+                    text: qsTr("View source %1").arg(index + 1)
+                    font.pixelSize: 11
+                    onClicked: root.openMessage(Number(modelData))
+                    ToolTip.visible: hovered
+                    ToolTip.text: root.sourceLabel(modelData).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                }
+            }
+        }
+    }
 
     Flickable {
         anchors.fill: parent
@@ -254,14 +298,45 @@ Item {
                     font.pixelSize: 14
                     lineHeight: 1.2
                     color: Theme.text
+                    textFormat: Text.PlainText
                     horizontalAlignment: root.isRtl(text) ? Text.AlignRight : Text.AlignLeft
+                }
+                SourceLinks {
+                    visible: root.stateOf("summary") === "done"
+                    sourceIds: root.stateOf("summary") === "done" ? (root.st.summary.data.sources || []) : []
+                }
+                Column {
+                    visible: root.stateOf("summary") === "done" && ((root.st.summary.data || {}).developments || []).length > 0
+                    width: parent.width
+                    spacing: 8
+                    Text {
+                        text: qsTr("Recent changes")
+                        font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textMuted
+                    }
+                    Repeater {
+                        model: root.stateOf("summary") === "done" ? (root.st.summary.data.developments || []) : []
+                        delegate: Column {
+                            required property var modelData
+                            width: parent.width
+                            spacing: 4
+                            Text {
+                                width: parent.width
+                                text: parent.modelData.text
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 14; color: Theme.text
+                                horizontalAlignment: root.isRtl(text) ? Text.AlignRight : Text.AlignLeft
+                            }
+                            SourceLinks { sourceIds: parent.modelData.sources || [] }
+                        }
+                    }
                 }
                 Column {
                     visible: root.stateOf("summary") === "done"
                     width: parent.width
                     spacing: 6
                     Text {
-                        text: root.stateOf("summary") === "done" && root.st.summary.data.actions.length > 0 ? qsTr("Action items") : qsTr("No action items")
+                        text: root.stateOf("summary") === "done" && root.st.summary.data.actions.length > 0 ? qsTr("Pending items") : qsTr("No pending items identified")
                         font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textMuted
                     }
                     Repeater {
@@ -271,13 +346,14 @@ Item {
                             required property var modelData
                             width: col.width - 64 - 28
                             spacing: 10
-                            Rectangle { y: 3; width: 14; height: 14; radius: 4; color: "transparent"; border.color: Theme.icon; border.width: 1.5 }
+                            Text { text: "•"; font.pixelSize: 16; color: Theme.icon; width: 14 }
                             Column {
                                 width: parent.width - 24
                                 spacing: 1
                                 Text {
                                     width: parent.width
                                     text: act.modelData.task
+                                    textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     font.pixelSize: 14; color: Theme.text
                                     horizontalAlignment: root.isRtl(text) ? Text.AlignRight : Text.AlignLeft
@@ -286,12 +362,23 @@ Item {
                                     visible: text !== ""
                                     width: parent.width
                                     text: [act.modelData.owner, act.modelData.due ? qsTr("due %1").arg(act.modelData.due) : ""].filter(x => x).join("  ·  ")
+                                    textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     font.pixelSize: 12; color: act.modelData.due ? Theme.accent : Theme.textMuted
                                 }
+                                SourceLinks { sourceIds: act.modelData.sources || [] }
                             }
                         }
                     }
+                }
+                Text {
+                    visible: root.stateOf("summary") === "done"
+                    width: parent.width
+                    text: qsTr("AI-generated. Check the linked messages before acting. Long conversations and message bodies may be shortened.")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 11
+                    color: Theme.textMuted
                 }
             }
         }

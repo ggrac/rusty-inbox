@@ -98,12 +98,17 @@ pub fn mark_user(list: &str, mine: &[String]) -> String {
 }
 
 pub fn render_thread(msgs: &[MailForAi], per_message: usize, total: usize) -> String {
-    let mut parts: Vec<String> = msgs
+    render_thread_with_sources(msgs, per_message, total).0
+}
+
+/// The IDs correspond only to messages retained in the bounded prompt.
+pub fn render_thread_with_sources(msgs: &[MailForAi], per_message: usize, total: usize) -> (String, Vec<i64>) {
+    let mut parts: Vec<(String, i64)> = msgs
         .iter()
         .map(|m| {
             // the user's own messages are marked: without it the model cannot tell who "you" is
             let mark = if m.from_me { USER_MARK } else { "" };
-            let mut s = format!("From: {}{mark}\nTo: {}\n", m.from, m.to);
+            let mut s = format!("Source-ID: {}\nFrom: {}{mark}\nTo: {}\n", m.id, m.from, m.to);
             if !m.cc.is_empty() {
                 s += &format!("Cc: {}\n", m.cc);
             }
@@ -112,13 +117,14 @@ pub fn render_thread(msgs: &[MailForAi], per_message: usize, total: usize) -> St
                 s += &format!("Attachments: {}\n", m.attachments.join(", "));
             }
             s += &format!("\n{}", clip(m.body.trim(), per_message));
-            s
+            (s, m.id)
         })
         .collect();
-    while parts.len() > 1 && parts.iter().map(|p| p.chars().count()).sum::<usize>() > total {
+    while parts.len() > 1 && parts.iter().map(|p| p.0.chars().count()).sum::<usize>() > total {
         parts.remove(0);
     }
-    parts.join("\n\n-----\n\n")
+    let ids = parts.iter().map(|p| p.1).collect();
+    (parts.into_iter().map(|p| p.0).collect::<Vec<_>>().join("\n\n-----\n\n"), ids)
 }
 
 /// The first JSON object or array in a model answer: tolerates code fences, text around it and a
