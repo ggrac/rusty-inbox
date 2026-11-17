@@ -307,6 +307,8 @@ fn main() {
                         inline: false,
                     })
                     .collect(),
+                gm_msgid: None,
+                gm_labels: vec![],
             })
             .unwrap();
     }

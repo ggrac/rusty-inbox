@@ -13,6 +13,7 @@ Rectangle {
     signal openSettings(string page)
     property string updateVersion: ""
     signal compose()
+    signal syncRequested()
     // AI(C2): which organizing features are on ({needsReply, followUps, briefing, filter}) and the quiet error status
     property var aiFeat: ({})
     property string aiStatus: ""
@@ -254,6 +255,27 @@ Rectangle {
                 ToolTip.visible: ch.hovered
                 ToolTip.delay: 600
                 ToolTip.text: qsTr("New message (C)")
+            }
+            Rectangle {
+                id: syncBtn
+                width: col.width
+                height: 36
+                radius: 8
+                color: sh.hovered ? Theme.hover : "transparent"
+                scale: st.pressed ? 0.97 : 1
+                Behavior on scale { NumberAnimation { duration: Theme.fast } }
+                Behavior on color { ColorAnimation { duration: Theme.fast } }
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 8
+                    IconImage { anchors.verticalCenter: parent.verticalCenter; width: 15; height: 15; sourceSize: Qt.size(30, 30); source: "qrc:/qt/qml/org/rustyinbox/icons/refresh.svg"; color: Theme.icon }
+                    Text { anchors.verticalCenter: parent.verticalCenter; text: qsTr("Check for new mail"); font.pixelSize: 13; color: Theme.textMuted }
+                }
+                HoverHandler { id: sh; cursorShape: Qt.PointingHandCursor }
+                TapHandler { id: st; onTapped: root.syncRequested() }
+                ToolTip.visible: sh.hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Check for new mail")
             }
             Item { width: 1; height: 8 }
             UnifiedList { list: "inbox"; label: qsTr("Smart Inbox"); icon: "inbox"; count: root.model.inbox }

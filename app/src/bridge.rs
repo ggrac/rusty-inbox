@@ -221,6 +221,14 @@ pub mod qobject {
         #[qsignal]
         fn action_done(self: Pin<&mut Backend>, action: QString);
 
+        /// Search the mail servers too (older mail than is synced); emits `server_search_done`.
+        #[qinvokable]
+        fn search_server(self: Pin<&mut Backend>, query: &QString);
+
+        /// Result of `search_server`: how many older messages were downloaded, or `error`.
+        #[qsignal]
+        fn server_search_done(self: Pin<&mut Backend>, added: i32, error: QString);
+
         /// Fired after each sync pass.
         /// Result of `add_account`: `error` is empty on success.
         #[qsignal]
@@ -633,6 +641,21 @@ impl qobject::Backend {
             }
             let _ =
                 qt.queue(move |mut obj: Pin<&mut qobject::Backend>| obj.as_mut().action_done(QString::from(&action)));
+        });
+    }
+
+    fn search_server(self: Pin<&mut Self>, query: &QString) {
+        let qt = self.qt_thread();
+        let query = query.to_string();
+        engine::runtime().spawn(async move {
+            let r = engine::core().search_server(&query, 100).await;
+            let (n, err) = match r {
+                Ok(n) => (n as i32, String::new()),
+                Err(e) => (0, format!("{e:#}")),
+            };
+            let _ = qt.queue(move |mut obj: Pin<&mut qobject::Backend>| {
+                obj.as_mut().server_search_done(n, QString::from(&err))
+            });
         });
     }
 

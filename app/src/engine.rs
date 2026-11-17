@@ -465,7 +465,7 @@ impl ListSpec {
                 self.query.as_deref().unwrap_or_default(),
                 chrono_now_ms(),
             )),
-            "sent" | "drafts" | "trash" | "spam" | "archive" => ListFilter::Role { account, role: self.list.clone() },
+            "sent" | "drafts" | "trash" | "spam" | "archive" | "all" => ListFilter::Role { account, role: self.list.clone() },
             _ => ListFilter::Inbox { account, done: false, category: self.category.clone(), with_done: self.show_done },
         }
     }
@@ -495,6 +495,7 @@ pub fn sidebar_of(store: &Store) -> Value {
             json!({ "key": k, "unread": unread, "total": total })
         })
         .collect();
+    let has_all_mail = store.folders(None).unwrap_or_default().iter().any(|f| f.role.as_deref() == Some("all"));
     let accounts: Vec<Value> = store
         .accounts()
         .unwrap_or_default()
@@ -523,6 +524,7 @@ pub fn sidebar_of(store: &Store) -> Value {
         "drafts": c.drafts,
         "needsReply": c.needs_reply, // AI(C2)
         "followUp": c.follow_up,
+        "allMail": has_all_mail,
         "scheduled": store.outgoing_in("queued").map(|v| v.len()).unwrap_or(0)
             + store.outgoing_in("failed").map(|v| v.len()).unwrap_or(0),
         "categories": categories,
@@ -549,6 +551,8 @@ pub fn thread_json(t: &ThreadRow) -> Value {
         "aiReason": t.ai_reason,
         "followUp": t.follow_up,
         "awaiting": t.awaiting,
+        "labels": t.labels.iter().map(|l| rusty_inbox_core::mail::imap::decode_utf7(l)).collect::<Vec<_>>().join("\n"),
+        "location": t.location,
         "from": name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| addr.clone()),
         "fromAddr": addr,
     })
@@ -599,6 +603,8 @@ pub fn scheduled_of(store: &Store, account: Option<&str>) -> Value {
                 "aiReason": "",
                 "followUp": false,
                 "awaiting": "",
+                "labels": "",
+                "location": "",
                 "from": format!("To: {}", if to.is_empty() { "(no recipients)".to_string() } else { to.join(", ") }),
                 "fromAddr": d.to.first().map(|a| a.address.clone()).unwrap_or_default(),
                 "scheduled": true,
@@ -842,6 +848,7 @@ mod tests {
         assert!(matches!(filter_for("pinned"), ListFilter::Pinned));
         assert!(matches!(filter_for("snoozed"), ListFilter::Snoozed { account: None }));
         assert!(matches!(filter_for("sent"), ListFilter::Role { ref role, .. } if role == "sent"));
+        assert!(matches!(filter_for("all"), ListFilter::Role { ref role, .. } if role == "all"));
         assert!(matches!(filter_for("whatever"), ListFilter::Inbox { done: false, .. }));
         let f = filter_for(r#"{"list":"inbox","account":"u@example.com","category":"notifications"}"#);
         assert!(
@@ -1048,6 +1055,8 @@ mod tests {
             ai_reason: "asks a question".into(),
             follow_up: false,
             awaiting: String::new(),
+            labels: vec![],
+            location: String::new(),
         };
         let v = thread_json(&t);
         assert_eq!(v["from"], "b@y");

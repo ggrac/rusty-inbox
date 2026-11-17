@@ -155,19 +155,22 @@ fn chat_completions(
     let mut body = chat_completions_body(conn.kind, req);
     body["stream_options"] = json!({"include_usage": true});
     let resp = match http::post_json(&format!("{base}/chat/completions"), &headers, &body) {
-        // some servers reject response_format or stream_options: retry once without them
+        // some servers reject response_format, stream_options, or reasoning_effort: retry once without them
         Err(AiError::Http { status: 400, message })
-            if message.contains("response_format") || message.contains("stream_options") =>
+            if message.contains("response_format") || message.contains("stream_options") || message.contains("reasoning") =>
         {
             body.as_object_mut().map(|o| {
                 o.remove("response_format");
-                o.remove("stream_options")
+                o.remove("stream_options");
+                o.remove("reasoning_effort");
+                o.remove("reasoning");
             });
             http::post_json(&format!("{base}/chat/completions"), &headers, &body)?
         }
         r => r?,
     };
     let mut out = ChatOutput { model: req.model.clone(), ..Default::default() };
+    let mut thinking_text = String::new();
     http::for_each_sse(resp, cancel, |_, data| {
         let v: Value = serde_json::from_str(data).map_err(|e| AiError::Protocol(e.to_string()))?;
         if let Some(err) = v.get("error") {
@@ -176,6 +179,14 @@ fn chat_completions(
         if let Some(m) = v["model"].as_str() {
             out.model = m.to_string();
         }
+        // Collect reasoning/thinking content separately (reasoning models put everything here)
+        if let Some(piece) = v.pointer("/choices/0/delta/thinking").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+            thinking_text.push_str(piece);
+        }
+        if let Some(piece) = v.pointer("/choices/0/delta/reasoning_content").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+            thinking_text.push_str(piece);
+        }
+        // Always collect the actual response content
         if let Some(piece) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
             if !piece.is_empty() {
                 out.text.push_str(piece);
@@ -190,6 +201,12 @@ fn chat_completions(
         }
         Ok(())
     })?;
+    // Reasoning models (qwen3.6-35b-a3b, etc.) put all output in thinking, leaving content empty.
+    // When content is empty but thinking has text, use thinking as the response.
+    if out.text.trim().is_empty() && !thinking_text.trim().is_empty() {
+        out.text = thinking_text.clone();
+        on_delta(&thinking_text);
+    }
     if out.text.trim().is_empty() {
         return Err(AiError::Protocol("the model returned no text".into()));
     }
@@ -524,6 +541,7 @@ fn ollama(
     let headers = bearer_headers(conn, secrets, false)?;
     let resp = http::post_json(&format!("{base}/api/chat"), &headers, &ollama_body(req))?;
     let mut out = ChatOutput { model: req.model.clone(), ..Default::default() };
+    let mut thinking_text = String::new();
     http::for_each_line(resp, cancel, |line| {
         if line.trim().is_empty() {
             return Ok(true);
@@ -536,7 +554,11 @@ fn ollama(
         if let Some(m) = v["model"].as_str() {
             out.model = m.to_string();
         }
-        // `message.thinking` is not shown
+        // Collect reasoning/thinking content separately (reasoning models put everything here)
+        if let Some(piece) = v.pointer("/message/thinking").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+            thinking_text.push_str(piece);
+        }
+        // Always collect the actual response content
         if let Some(piece) = v.pointer("/message/content").and_then(Value::as_str).filter(|p| !p.is_empty()) {
             out.text.push_str(piece);
             on_delta(piece);
@@ -552,6 +574,12 @@ fn ollama(
         }
         Ok(true)
     })?;
+    // Reasoning models (qwen3.6-35b-a3b, etc.) put all output in thinking, leaving content empty.
+    // When content is empty but thinking has text, use thinking as the response.
+    if out.text.trim().is_empty() && !thinking_text.trim().is_empty() {
+        out.text = thinking_text.clone();
+        on_delta(&thinking_text);
+    }
     if out.text.trim().is_empty() {
         return Err(AiError::Protocol("the model returned no text".into()));
     }

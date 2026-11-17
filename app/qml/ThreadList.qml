@@ -39,6 +39,10 @@ Rectangle {
 
     // AI(C2): "Reply" / "No reply" marks, "Not needed", and the search field (plain words with ?)
     property bool aiReplyMark: false
+    // search and contact results: show where each conversation is (Inbox, Archive, Trash...)
+    property bool showLocation: false
+    readonly property var locationNames: ({ inbox: qsTr("Inbox"), archive: qsTr("Archive"), sent: qsTr("Sent"),
+                                            drafts: qsTr("Drafts"), trash: qsTr("Trash"), spam: qsTr("Spam") })
     property bool aiFollowMark: false
     property bool searchOpen: false
     property bool askAvailable: false
@@ -50,6 +54,11 @@ Rectangle {
     signal openSearch()
     signal submitSearch(string text, bool ask)
     signal closeSearch()
+    // search results: older mail can be looked up on the server ("" | "searching" | a result line)
+    property bool showServerSearch: false
+    property bool serverSearching: false
+    property string serverSearchNote: ""
+    signal searchServer()
     function focusSearch() { searchBar.focusInput() }
 
     readonly property var groupOrder: ["pinned", "personal", "invitations", "notifications", "newsletters"]
@@ -323,6 +332,40 @@ Rectangle {
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
 
+        footer: Item {
+            width: list.width
+            height: root.showServerSearch ? 64 : 0
+            visible: root.showServerSearch
+            Column {
+                anchors.centerIn: parent
+                spacing: 4
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: srvText.implicitWidth + 28
+                    height: 30
+                    radius: 8
+                    color: srvHover.hovered && !root.serverSearching ? Theme.hover : "transparent"
+                    border.color: Theme.border
+                    Text {
+                        id: srvText
+                        anchors.centerIn: parent
+                        text: root.serverSearching ? qsTr("Searching the server…") : qsTr("Search older mail on the server")
+                        font.pixelSize: 13
+                        color: Theme.accent
+                    }
+                    HoverHandler { id: srvHover; cursorShape: root.serverSearching ? Qt.ArrowCursor : Qt.PointingHandCursor }
+                    TapHandler { onTapped: if (!root.serverSearching) root.searchServer() }
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: root.serverSearchNote !== ""
+                    text: root.serverSearchNote
+                    font.pixelSize: 12
+                    color: Theme.textMuted
+                }
+            }
+        }
+
         // rows slide in / fade out; the rest glide into place (not on first fill: `populate` stays unset)
         add: Transition {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.normal; easing.type: Theme.easing }
@@ -412,6 +455,9 @@ Rectangle {
             required property string aiReason
             required property bool followUp
             required property string awaiting
+            required property string labels
+            required property string location
+            readonly property string labelTags: (root.showLocation && location !== "" ? "<font color='" + Theme.textMuted + "'>[" + root.htmlEsc(root.locationNames[location] || location) + "]</font> " : "") + (labels === "" ? "" : labels.split("\n").map(l => "<font color='" + Theme.accent + "'>[" + root.htmlEsc(l) + "]</font> ").join(""))
             // AI(C2): what the Reply / No reply mark says
             readonly property bool replyMark: root.aiReplyMark && needsReply
             readonly property bool followMark: root.aiFollowMark && followUp && !replyMark
@@ -581,8 +627,8 @@ Rectangle {
                     width: parent.width
                     textFormat: Text.StyledText
                     text: root.compact && root.showPreview && row.preview
-                        ? root.htmlEsc(row.subject || qsTr("(no subject)")) + "<font color='" + Theme.textMuted + "'>  " + root.htmlEsc(row.preview) + "</font>"
-                        : root.htmlEsc(row.subject || qsTr("(no subject)"))
+                        ? row.labelTags + root.htmlEsc(row.subject || qsTr("(no subject)")) + "<font color='" + Theme.textMuted + "'>  " + root.htmlEsc(row.preview) + "</font>"
+                        : row.labelTags + root.htmlEsc(row.subject || qsTr("(no subject)"))
                     elide: Text.ElideRight
                     font.pixelSize: 13
                     font.weight: row.unread ? Font.DemiBold : Font.Normal

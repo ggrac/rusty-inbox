@@ -30,6 +30,8 @@ pub struct Connection {
     pub account: String,
     /// when it was last handed back to the pool
     pub idle_since: std::time::Instant,
+    /// the server speaks Gmail's IMAP extensions (X-GM-EXT-1); None until checked
+    pub gmail: Option<bool>,
 }
 
 /// Probe a quiet connection after a minute and give up after about two more without an answer.
@@ -97,7 +99,7 @@ impl Connection {
             client.login(&acct.username, password).await.map_err(|(e, _)| anyhow!("IMAP login failed: {e}"))
         })
         .await?;
-        Ok(Connection { session, account: acct.email.clone(), idle_since: std::time::Instant::now() })
+        Ok(Connection { session, account: acct.email.clone(), idle_since: std::time::Instant::now(), gmail: None })
     }
 
     /// Cheap liveness check of a pooled connection.
@@ -119,7 +121,7 @@ impl Connection {
     /// flags: true) or `max` passes without one (false). Gives the connection back either way;
     /// an error means the connection is gone.
     pub async fn wait_for_change(self, path: &str, max: Duration) -> Result<(Connection, bool)> {
-        let Connection { mut session, account, idle_since } = self;
+        let Connection { mut session, account, idle_since, gmail } = self;
         timed("select", async { Ok(session.select(path).await?) }).await?;
         let mut idle = session.idle();
         timed("idle", async { Ok(idle.init().await?) }).await?;
@@ -133,7 +135,7 @@ impl Connection {
         let session = tokio::time::timeout(IDLE_DONE_TIMEOUT, idle.done())
             .await
             .map_err(|_| anyhow!("IMAP idle done timed out"))??;
-        Ok((Connection { session, account, idle_since }, changed))
+        Ok((Connection { session, account, idle_since, gmail }, changed))
     }
 
     /// LIST all folders and classify their roles (RFC 6154 special-use first, names second).
@@ -183,8 +185,78 @@ impl Connection {
         Ok(out)
     }
 
+    /// Whether the server speaks Gmail's IMAP extensions (X-GM-EXT-1); asked once per connection.
+    pub async fn is_gmail(&mut self) -> Result<bool> {
+        if let Some(g) = self.gmail {
+            return Ok(g);
+        }
+        let caps = timed("capability", async { Ok(self.session.capabilities().await?) }).await?;
+        let g = caps.has_str("X-GM-EXT-1");
+        self.gmail = Some(g);
+        Ok(g)
+    }
+
+    /// Download `uids` of the selected folder into the store (huge mails header-only).
+    async fn fetch_into(&mut self, store: &Store, account: &str, folder_id: i64, uids: &[u32], gx: &str) -> Result<usize> {
+        if uids.is_empty() {
+            return Ok(0);
+        }
+        let mut n = 0;
+        // sizes first so huge mails are fetched header-only
+        let sizes = self.fetch_sizes(uids).await?;
+        let (small, big): (Vec<u32>, Vec<u32>) =
+            uids.iter().partition(|u| sizes.get(u).copied().unwrap_or(0) <= FULL_FETCH_LIMIT);
+        for (list, full, size) in [(small, true, 25), (big, false, 50)] {
+            let part = if full { "BODY.PEEK[]" } else { "BODY.PEEK[HEADER]" };
+            for chunk in list.chunks(size) {
+                let q = format!("(UID FLAGS INTERNALDATE RFC822.SIZE {part}{gx})");
+                for f in &self.uid_fetch(chunk, &q).await? {
+                    if let Some(m) = to_message(f, account, folder_id, full) {
+                        store.insert_message(&m)?;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        Ok(n)
+    }
+
+    /// Search the whole folder on the server (also mail older than what is synced) and download
+    /// the newest `limit` matches that are not stored yet. Gmail gets `gmail_query` in its own
+    /// search syntax (X-GM-RAW), other servers a plain TEXT search for `text`. Returns how many
+    /// messages were added.
+    pub async fn search_and_fetch(
+        &mut self,
+        store: &Store,
+        account: &str,
+        folder_id: i64,
+        path: &str,
+        gmail_query: &str,
+        text: &str,
+        limit: usize,
+    ) -> Result<usize> {
+        let gm = self.is_gmail().await?;
+        let gx = if gm { " X-GM-MSGID X-GM-LABELS" } else { "" };
+        let q = if gm {
+            format!("X-GM-RAW \"{}\"", gmail_query.replace('\\', "").replace('"', "\\\""))
+        } else if text.trim().is_empty() {
+            return Ok(0);
+        } else {
+            format!("TEXT \"{}\"", text.replace(['"', '\\'], ""))
+        };
+        timed("examine", async { Ok(self.session.examine(path).await?) }).await?;
+        let found = timed("search", async { Ok(self.session.uid_search(&q).await?) }).await?;
+        let have: std::collections::HashSet<u32> = store.uids(folder_id)?.into_iter().collect();
+        let mut new: Vec<u32> = found.into_iter().filter(|u| !have.contains(u)).collect();
+        new.sort_unstable();
+        let new: Vec<u32> = new.into_iter().rev().take(limit).collect();
+        self.fetch_into(store, account, folder_id, &new, gx).await
+    }
+
     /// Incrementally sync one folder into the store. Returns the number of new messages.
     pub async fn sync_folder(&mut self, store: &Store, account: &str, folder_id: i64, path: &str) -> Result<SyncStats> {
+        let gm = self.is_gmail().await?;
+        let gx = if gm { " X-GM-MSGID X-GM-LABELS" } else { "" };
         let mb = timed("select", async { Ok(self.session.select(path).await?) }).await?;
         let uidvalidity = mb.uid_validity.unwrap_or(0);
         let uidnext = mb.uid_next.unwrap_or(0);
@@ -215,38 +287,19 @@ impl Connection {
         // new messages
         let have: std::collections::HashSet<u32> = local.into_iter().collect();
         let missing: Vec<u32> = window.iter().copied().filter(|u| !have.contains(u)).collect();
-        if !missing.is_empty() {
-            // sizes first so huge mails are fetched header-only
-            let sizes = self.fetch_sizes(&missing).await?;
-            let (small, big): (Vec<u32>, Vec<u32>) =
-                missing.iter().partition(|u| sizes.get(u).copied().unwrap_or(0) <= FULL_FETCH_LIMIT);
-            for chunk in small.chunks(25) {
-                let fetches = self.uid_fetch(chunk, "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])").await?;
-                for f in &fetches {
-                    if let Some(m) = to_message(f, account, folder_id, true) {
-                        store.insert_message(&m)?;
-                        stats.new += 1;
-                    }
-                }
-            }
-            for chunk in big.chunks(50) {
-                let fetches = self.uid_fetch(chunk, "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER])").await?;
-                for f in &fetches {
-                    if let Some(m) = to_message(f, account, folder_id, false) {
-                        store.insert_message(&m)?;
-                        stats.new += 1;
-                    }
-                }
-            }
-        }
+        stats.new += self.fetch_into(store, account, folder_id, &missing, gx).await?;
 
         // flag refresh for the tracked window
         if min_window > 0 {
-            let fetches = self.uid_fetch_range(&format!("{min_window}:*"), "(UID FLAGS)").await?;
+            let fetches = self.uid_fetch_range(&format!("{min_window}:*"), &format!("(UID FLAGS{gx})")).await?;
             for f in &fetches {
                 if let Some(uid) = f.uid {
                     let (seen, flagged, ..) = flags_of(f);
                     store.set_flags(folder_id, uid, seen, flagged)?;
+                    if gm {
+                        // labels changed in Gmail web or on the phone show here too
+                        store.set_gm_labels(folder_id, uid, &gm_labels_of(f))?;
+                    }
                 }
             }
         }
@@ -344,14 +397,6 @@ impl Connection {
             return Ok(());
         }
         self.delete_permanently(path, &uids).await
-    }
-
-    /// Server-side full-text search in one folder (`TEXT`), returns UIDs.
-    pub async fn search_text(&mut self, path: &str, text: &str) -> Result<Vec<u32>> {
-        timed("examine", async { Ok(self.session.examine(path).await?) }).await?;
-        let q = format!("TEXT \"{}\"", text.replace(['"', '\\'], ""));
-        let found = timed("search", async { Ok(self.session.uid_search(&q).await?) }).await?;
-        Ok(found.into_iter().collect())
     }
 }
 
@@ -465,6 +510,10 @@ fn flags_of(f: &Fetch) -> (bool, bool, bool, bool) {
     (seen, flagged, answered, draft)
 }
 
+fn gm_labels_of(f: &Fetch) -> Vec<String> {
+    f.gmail_labels().map(|v| v.iter().map(|l| l.to_string()).collect()).unwrap_or_default()
+}
+
 fn to_message(f: &Fetch, account: &str, folder_id: i64, full: bool) -> Option<crate::store::NewMessage> {
     let uid = f.uid?;
     let raw = if full { f.body() } else { f.header() }?;
@@ -478,6 +527,8 @@ fn to_message(f: &Fetch, account: &str, folder_id: i64, full: bool) -> Option<cr
     m.answered = answered;
     m.draft = draft;
     m.size = f.size.unwrap_or(raw.len() as u32);
+    m.gm_msgid = f.gmail_msg_id().copied();
+    m.gm_labels = gm_labels_of(f);
     if m.date_ms == 0 {
         m.date_ms = f.internal_date().map(|d| d.timestamp_millis()).unwrap_or(0);
     }

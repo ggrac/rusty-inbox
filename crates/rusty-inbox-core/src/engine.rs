@@ -296,19 +296,48 @@ impl Engine {
     async fn move_threads(&self, tids: &[i64], role: &str) {
         let store = &self.inner.store;
         for t in tids {
-            for (acc, path, uids) in store.thread_folder_uids(*t).unwrap_or_default() {
-                let Some(dest) = store.folder_by_role(&acc, role).ok().flatten() else { continue };
+            let mut complete = true;
+            let copies = store.thread_folder_uids(*t).unwrap_or_default();
+            // Gmail: a label copy and its All Mail copy are the same message. Moving the label
+            // copy moves the message, and the All Mail copy is then gone (moving it fails), so
+            // All Mail is only moved when it is the only copy of that account.
+            let all_path = |acc: &str| store.folder_by_role(acc, "all").ok().flatten().map(|f| f.path);
+            let copies: Vec<_> = copies
+                .iter()
+                .filter(|(acc, path, _)| {
+                    let all = all_path(acc);
+                    all.as_deref() != Some(path.as_str())
+                        || !copies.iter().any(|(a2, p2, _)| a2 == acc && Some(p2.as_str()) != all.as_deref())
+                })
+                .cloned()
+                .collect();
+            for (acc, path, uids) in copies {
+                // Gmail has no Archive folder: archiving = moving out of INBOX into All Mail
+                let found = store.folder_by_role(&acc, role).ok().flatten().or_else(|| {
+                    (role == "archive").then(|| store.folder_by_role(&acc, "all").ok().flatten()).flatten()
+                });
+                let Some(dest) = found else {
+                    complete = false;
+                    continue;
+                };
                 if dest.path == path {
                     continue;
                 }
                 if let Some(mut c) = self.connect(&acc).await {
                     if let Err(e) = c.move_uids(&path, &uids, &dest.path).await {
+                        complete = false;
                         tracing::warn!("move {path} -> {}: {e:#}", dest.path);
                     }
                     self.release(c).await;
+                } else {
+                    complete = false;
                 }
             }
-            let _ = store.delete_thread_messages(*t);
+            // Keep the local copy if any remote move failed. Deleting it would make the
+            // destination list empty and the next inbox sync would resurrect the thread.
+            if complete {
+                let _ = store.delete_thread_messages(*t);
+            }
         }
     }
 
@@ -623,6 +652,12 @@ impl Engine {
                 f.role.as_deref(),
                 f.selectable,
             )?;
+            // "Starred" (\Flagged) only repeats mail that is in other folders: drop the copies
+            if f.role.as_deref() == Some("flagged") {
+                let local = store.uids(id)?;
+                store.delete_uids(id, &local)?;
+                continue;
+            }
             if let (Some(role), true) = (&f.role, f.selectable) {
                 targets.push((id, f.path.clone(), role.clone()));
             }
@@ -637,6 +672,50 @@ impl Engine {
         self.release(c).await;
         self.report_new_mail(email, before);
         Ok(total)
+    }
+
+    /// Search every account on its server, beyond the recent mail that is synced, and store the
+    /// matches (at most `per_folder` new ones per folder) so the local search finds them. Gmail
+    /// searches All Mail with its own search; other servers search Inbox, Archive and Sent for
+    /// the query's words. Returns how many messages were added.
+    pub async fn search_server(&self, query: &str, per_folder: usize) -> anyhow::Result<usize> {
+        if !self.inner.cfg.network {
+            anyhow::bail!("offline");
+        }
+        let store = &self.inner.store;
+        let parsed = crate::search::parse(query, Utc::now().timestamp_millis());
+        let text = parsed.text.iter().chain(&parsed.subject).cloned().collect::<Vec<_>>().join(" ");
+        let gmail_query = gmail_search(query);
+        let mut added = 0;
+        let mut last_err = None;
+        for acc in store.accounts()? {
+            let lock = self.sync_lock(&acc.email);
+            let _one_at_a_time = lock.lock().await;
+            let mut c = match self.checkout(&acc.email).await {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let gmail = c.is_gmail().await.unwrap_or(false);
+            let roles: &[&str] = if gmail { &["all"] } else { &["inbox", "archive", "sent"] };
+            for role in roles {
+                let Some(f) = store.folder_by_role(&acc.email, role)? else { continue };
+                match c.search_and_fetch(store, &acc.email, f.id, &f.path, &gmail_query, &text, per_folder).await {
+                    Ok(n) => added += n,
+                    Err(e) => {
+                        tracing::warn!("server search {} {}: {e:#}", acc.email, f.path);
+                        last_err = Some(e);
+                    }
+                }
+            }
+            self.release(c).await;
+        }
+        match (added, last_err) {
+            (0, Some(e)) => Err(e),
+            _ => Ok(added),
+        }
     }
 
     /// Sync only the inbox of `email` (what a push from the server asks for): new mail shows in
@@ -812,6 +891,40 @@ impl Engine {
     }
 }
 
+/// The app's search words in Gmail's search syntax (most are the same: `from:`, `to:`,
+/// `subject:`, `in:`, `is:unread`).
+pub fn gmail_search(query: &str) -> String {
+    query
+        .split_whitespace()
+        .map(|t| {
+            let lower = t.to_lowercase();
+            if let Some(v) = lower.strip_prefix("since:").or_else(|| lower.strip_prefix("date:")) {
+                let days = match v {
+                    "today" => Some(1),
+                    "yesterday" | "lasttwodays" => Some(2),
+                    "thisweek" => Some(7),
+                    "lastweek" | "lasttwoweeks" => Some(14),
+                    "thismonth" => Some(31),
+                    "lastmonth" | "lasttwomonth" => Some(62),
+                    "thisyear" => Some(366),
+                    "lastyear" => Some(731),
+                    _ => None,
+                };
+                return match days {
+                    Some(d) => format!("newer_than:{d}d"),
+                    None => format!("after:{}", v.replace('-', "/")),
+                };
+            }
+            match lower.as_str() {
+                "has:attachments" | "with:attachments" => "has:attachment".into(),
+                "is:pinned" => "is:starred".into(),
+                _ => t.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A file name that is safe on every platform: no folders, no characters Windows rejects, no
 /// leading dots, at most 200 bytes (the extension is kept).
 pub fn safe_file_name(name: &str) -> String {
@@ -928,9 +1041,12 @@ mod tests {
         assert_eq!(ids.len(), 3);
         assert!(e.thread_action("pin", &ids[..1], None).await);
         assert!(e.store().thread_rows(&ListFilter::Pinned, 10).unwrap().iter().any(|r| r.thread_id == ids[0]));
-        // done leaves the inbox at once (the move to Archive lands on the next sync pass)
+        // done leaves the inbox at once, but a failed/offline move keeps the local copy in Done
         assert!(e.thread_action("done", &ids[1..2], None).await);
         assert!(!inbox(&e).contains(&ids[1]));
+        let done = ListFilter::Inbox { account: None, done: true, category: None, with_done: false };
+        assert!(e.store().thread_rows(&done, 10).unwrap().iter().any(|r| r.thread_id == ids[1]));
+        assert!(!e.store().thread_messages(ids[1]).unwrap().is_empty());
         assert!(!e.thread_action("snooze", &ids[2..], None).await, "snooze needs a time");
         assert!(e.thread_action("snooze", &ids[2..], Some(i64::MAX / 2)).await);
         assert!(!inbox(&e).contains(&ids[2]));
@@ -1061,6 +1177,13 @@ mod tests {
         assert_eq!(second, out.path().join("cached-notes (1).txt"));
         let named = e.save_attachment(aid, &out.path().join("sub/renamed.txt")).await.unwrap();
         assert_eq!(std::fs::read(named).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn app_queries_become_gmail_queries() {
+        assert_eq!(gmail_search("from:norton vendiste"), "from:norton vendiste");
+        assert_eq!(gmail_search("since:2025-01-31 has:attachments"), "after:2025/01/31 has:attachment");
+        assert_eq!(gmail_search("since:thisWeek is:pinned"), "newer_than:7d is:starred");
     }
 
     #[test]

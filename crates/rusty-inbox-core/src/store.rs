@@ -210,6 +210,15 @@ pub struct NewMessage {
     pub body_html: Option<String>,
     pub category: String,
     pub attachments: Vec<NewAttachment>,
+    /// Gmail only (X-GM-MSGID): the same id in every label/folder copy of the message
+    pub gm_msgid: Option<u64>,
+    /// Gmail only (X-GM-LABELS): the message's labels, e.g. `\Inbox`, `Mails Ventas`
+    pub gm_labels: Vec<String>,
+}
+
+/// Gmail labels that are system folders, not user labels.
+pub fn is_system_label(l: &str) -> bool {
+    l.starts_with('\\') || l.starts_with("[Gmail]")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -247,6 +256,10 @@ pub struct ThreadRow {
     pub follow_up: bool,
     /// what that answer is about, a few words
     pub awaiting: String,
+    /// Gmail user labels on the conversation's messages
+    pub labels: Vec<String>,
+    /// where the conversation is: inbox, archive, sent, drafts, trash, spam, or a folder name
+    pub location: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -346,6 +359,43 @@ pub struct SidebarCounts {
     pub follow_up: i64,
 }
 
+/// Columns added after the first release (CREATE TABLE IF NOT EXISTS does not add them).
+fn migrate(db: &Connection) -> CoreResult<()> {
+    let has = |col: &str| -> CoreResult<bool> {
+        Ok(db.query_row("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name=?1", [col], |r| {
+            r.get::<_, i64>(0)
+        })? > 0)
+    };
+    if !has("gm_msgid")? {
+        db.execute_batch("ALTER TABLE messages ADD COLUMN gm_msgid INTEGER;")?;
+    }
+    if !has("gm_labels")? {
+        db.execute_batch("ALTER TABLE messages ADD COLUMN gm_labels TEXT NOT NULL DEFAULT '[]';")?;
+    }
+    db.execute_batch("CREATE INDEX IF NOT EXISTS messages_gm ON messages(account, gm_msgid);")?;
+    // The search index used to keep entries of deleted messages; message ids are reused, so a
+    // search found new mail through words of old, deleted mail. Rebuild it so rows can be
+    // deleted, and delete them together with their message.
+    let fts_sql: String =
+        db.query_row("SELECT sql FROM sqlite_master WHERE name='messages_fts'", [], |r| r.get(0)).unwrap_or_default();
+    if !fts_sql.contains("contentless_delete") {
+        db.execute_batch(
+            "DROP TABLE IF EXISTS messages_fts;
+             CREATE VIRTUAL TABLE messages_fts USING fts5(
+                 subject, sender, body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+             INSERT INTO messages_fts(rowid,subject,sender,body)
+                 SELECT id, subject, trim(coalesce(from_name,'') || ' ' || from_addr), coalesce(body_text, preview)
+                 FROM messages;",
+        )?;
+    }
+    db.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS messages_fts_gone AFTER DELETE ON messages BEGIN
+             DELETE FROM messages_fts WHERE rowid=old.id;
+         END;",
+    )?;
+    Ok(())
+}
+
 pub struct Store {
     pub(crate) db: Mutex<Connection>,
     secrets: Mutex<Connection>,
@@ -367,6 +417,7 @@ impl Store {
         let path = dir.join("rusty-inbox.sqlite");
         let db = Connection::open(&path)?;
         db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         let secrets_path = dir.join("secrets.sqlite");
         let secrets = Connection::open(&secrets_path)?;
         secrets.execute_batch("CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
@@ -381,6 +432,7 @@ impl Store {
     pub fn in_memory() -> CoreResult<Store> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         let secrets = Connection::open_in_memory()?;
         secrets.execute_batch("CREATE TABLE secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         Ok(Store { db: Mutex::new(db), secrets: Mutex::new(secrets), ai_apply: Default::default() })
@@ -575,15 +627,34 @@ impl Store {
                 "UPDATE messages SET seen=?2, flagged=?3, answered=?4, draft=?5 WHERE id=?1",
                 params![id, m.seen, m.flagged, m.answered, m.draft],
             )?;
+            if m.gm_msgid.is_some() {
+                tx.execute(
+                    "UPDATE messages SET gm_msgid=?2, gm_labels=?3 WHERE id=?1",
+                    params![id, m.gm_msgid.map(|v| v as i64), serde_json::to_string(&m.gm_labels).unwrap_or_default()],
+                )?;
+            }
             tx.commit()?;
             return Ok(id);
         }
 
         // find a thread through the reference chain (newest reference first)
-        let mut thread: Option<i64> = None;
+        // Gmail: another label copy of the very same message already has the thread
+        let mut thread: Option<i64> = match m.gm_msgid {
+            Some(g) => tx
+                .query_row(
+                    "SELECT thread_id FROM messages WHERE account=?1 AND gm_msgid=?2 AND thread_id IS NOT NULL LIMIT 1",
+                    params![m.account, g as i64],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
         let mut chain: Vec<&String> = m.refs.iter().rev().collect();
         if let Some(irt) = &m.in_reply_to {
             chain.insert(0, irt);
+        }
+        if thread.is_some() {
+            chain.clear();
         }
         for r in chain {
             thread = tx
@@ -669,6 +740,12 @@ impl Store {
             ],
         )?;
         let id = tx.last_insert_rowid();
+        if m.gm_msgid.is_some() {
+            tx.execute(
+                "UPDATE messages SET gm_msgid=?2, gm_labels=?3 WHERE id=?1",
+                params![id, m.gm_msgid.map(|v| v as i64), serde_json::to_string(&m.gm_labels).unwrap_or_default()],
+            )?;
+        }
         for a in &m.attachments {
             tx.execute(
                 "INSERT INTO attachments(message_id,part,filename,mime,size,content_id,inline) VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -693,6 +770,14 @@ impl Store {
         Ok(n)
     }
 
+    pub fn set_gm_labels(&self, folder_id: i64, uid: u32, labels: &[String]) -> CoreResult<()> {
+        self.db.lock().execute(
+            "UPDATE messages SET gm_labels=?3 WHERE folder_id=?1 AND uid=?2",
+            params![folder_id, uid, serde_json::to_string(labels).unwrap_or_default()],
+        )?;
+        Ok(())
+    }
+
     pub fn set_flags(&self, folder_id: i64, uid: u32, seen: bool, flagged: bool) -> CoreResult<()> {
         self.db.lock().execute(
             "UPDATE messages SET seen=?3, flagged=?4 WHERE folder_id=?1 AND uid=?2",
@@ -707,9 +792,9 @@ impl Store {
         let (cond, arg): (String, Option<String>) = match filter {
             ListFilter::Inbox { account, done, category, with_done } => {
                 let mut c = if *with_done {
-                    "f.role IN ('inbox','archive') AND t.snoozed_until IS NULL".to_string()
+                    "f.role IN ('inbox','archive','all') AND t.snoozed_until IS NULL".to_string()
                 } else if *done {
-                    format!("f.role IN ('inbox','archive') AND {DONE_EXPR} AND t.snoozed_until IS NULL")
+                    format!("f.role IN ('inbox','archive','all') AND {DONE_EXPR} AND t.snoozed_until IS NULL")
                 } else {
                     "f.role='inbox' AND t.done=0 AND t.snoozed_until IS NULL".to_string()
                 };
@@ -718,8 +803,25 @@ impl Store {
                 }
                 (c, account.clone())
             }
+            // Gmail has no Archive folder: archived mail is All Mail that is no longer in the inbox
+            ListFilter::Role { account, role } if role == "archive" => (
+                "(f.role='archive' OR (f.role='all' AND NOT EXISTS (SELECT 1 FROM messages i JOIN folders fi \
+                 ON fi.id=i.folder_id WHERE i.thread_id=t.id AND fi.role IN ('inbox','trash','spam','drafts')) \
+                 AND EXISTS (SELECT 1 FROM messages o WHERE o.thread_id=t.id \
+                 AND lower(o.from_addr) NOT IN (SELECT lower(email) FROM accounts))))"
+                    .to_string(),
+                account.clone(),
+            ),
             ListFilter::Role { account, role } => (format!("f.role='{}'", role.replace('\'', "")), account.clone()),
-            ListFilter::Folder(id) => (format!("f.id={id}"), None),
+            // a Gmail label is not synced as its own folder: its mail is found through the
+            // X-GM-LABELS of the synced copies (Inbox, All Mail, Sent...)
+            ListFilter::Folder(id) => (
+                format!(
+                    "(f.id={id} OR EXISTS (SELECT 1 FROM folders gl, json_each(m.gm_labels) j \
+                     WHERE gl.id={id} AND gl.account=m.account AND j.value=gl.path))"
+                ),
+                None,
+            ),
             ListFilter::Pinned => ("t.pinned=1".to_string(), None),
             ListFilter::Snoozed { account } => ("t.snoozed_until IS NOT NULL".to_string(), account.clone()),
             ListFilter::Search(q) => {
@@ -763,7 +865,13 @@ impl Store {
                     (SELECT {eff_c} FROM messages c LEFT JOIN ai_labels cl ON cl.message_id=c.id WHERE c.thread_id=t.id ORDER BY c.date_ms DESC LIMIT 1),
                     {needs_reply_col},
                     (SELECT l.reason FROM ai_labels l JOIN messages q ON q.id=l.message_id WHERE q.thread_id=t.id AND l.reason<>'' ORDER BY q.date_ms DESC LIMIT 1),
-                    {follow_up_col}
+                    {follow_up_col},
+                    (SELECT json_group_array(DISTINCT j.value) FROM messages q, json_each(q.gm_labels) j
+                        WHERE q.thread_id=t.id AND substr(j.value,1,1)<>'\\' AND j.value NOT LIKE '[Gmail]%'),
+                    (SELECT CASE WHEN SUM(fl.role='inbox')>0 THEN 'inbox' WHEN SUM(fl.role='trash')>0 THEN 'trash'
+                        WHEN SUM(fl.role='spam')>0 THEN 'spam' WHEN SUM(fl.role='drafts')>0 THEN 'drafts'
+                        WHEN SUM(fl.role IN ('archive','all'))>0 THEN 'archive' WHEN SUM(fl.role='sent')>0 THEN 'sent'
+                        ELSE MAX(fl.name) END FROM messages q JOIN folders fl ON fl.id=q.folder_id WHERE q.thread_id=t.id)
              FROM threads t JOIN messages m ON m.thread_id=t.id JOIN folders f ON f.id=m.folder_id
              LEFT JOIN ai_labels al ON al.message_id=m.id
              WHERE {cond} AND (?1 IS NULL OR t.account=?1)
@@ -800,6 +908,11 @@ impl Store {
                 ai_reason: r.get::<_, Option<String>>(15)?.unwrap_or_default(),
                 follow_up: r.get::<_, Option<String>>(16)?.is_some(),
                 awaiting: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
+                labels: r
+                    .get::<_, Option<String>>(17)?
+                    .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                    .unwrap_or_default(),
+                location: r.get::<_, Option<String>>(18)?.unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -866,6 +979,15 @@ impl Store {
             "UPDATE messages SET body_text=?2, body_html=?3, body_fetched=1 WHERE id=?1",
             params![message_id, text, html],
         )?;
+        // the full body is searchable from now on (the index had only the preview)
+        if let Some(t) = text {
+            db.execute("DELETE FROM messages_fts WHERE rowid=?1", [message_id])?;
+            db.execute(
+                "INSERT INTO messages_fts(rowid,subject,sender,body)
+                 SELECT id, subject, trim(coalesce(from_name,'') || ' ' || from_addr), ?2 FROM messages WHERE id=?1",
+                params![message_id, t],
+            )?;
+        }
         Ok(())
     }
 
@@ -1253,8 +1375,15 @@ fn query_condition(q: &crate::search::Query) -> String {
         }
     }
     match q.folder.as_deref() {
-        Some(r @ ("inbox" | "sent" | "drafts" | "trash" | "spam" | "archive")) => c.push(format!("f.role={}", lit(r))),
-        Some(other) => c.push(format!("(lower(f.name)={0} OR lower(f.path)={0})", lit(other))),
+        // Gmail keeps archived mail in All Mail
+        Some("archive") => c.push("f.role IN ('archive','all')".into()),
+        Some(r @ ("inbox" | "sent" | "drafts" | "trash" | "spam")) => c.push(format!("f.role={}", lit(r))),
+        // a folder, or a Gmail label (found through the labels of the synced copies)
+        Some(other) => c.push(format!(
+            "(lower(f.name)={0} OR lower(f.path)={0} OR EXISTS (SELECT 1 FROM json_each(m.gm_labels) j \
+             WHERE lower(j.value)={0}))",
+            lit(other)
+        )),
         // a plain search skips Trash and Spam
         None => c.push("coalesce(f.role,'') NOT IN ('trash','spam')".into()),
     }
@@ -1809,5 +1938,77 @@ mod tests {
     fn fts_query_is_injection_safe() {
         assert_eq!(fts_query("hello wor"), "\"hello\" \"wor\"*");
         assert_eq!(fts_query("a' OR 1=1 --"), "\"a\" \"OR\" \"1=1\" \"--\"*");
+    }
+}
+
+#[cfg(test)]
+mod gmail_tests {
+    use super::*;
+
+    #[test]
+    fn gmail_labels_and_ids() {
+        let s = Store::in_memory().unwrap();
+        s.upsert_account(&Account { email: "u@x.com".into(), account_type: "gmail".into(), ..Default::default() })
+            .unwrap();
+        let inbox = s.upsert_folder("u@x.com", "INBOX", "Inbox", Some("/"), Some("inbox"), true).unwrap();
+        let all = s.upsert_folder("u@x.com", "[Gmail]/Todos", "Todos", Some("/"), Some("all"), true).unwrap();
+        let ventas = s.upsert_folder("u@x.com", "Mails Ventas", "Mails Ventas", Some("/"), None, true).unwrap();
+        let m = |folder, uid| NewMessage {
+            account: "u@x.com".into(),
+            folder_id: folder,
+            uid,
+            subject: "Oferta".into(),
+            from_addr: "a@b.com".into(),
+            to: serde_json::json!([]),
+            cc: serde_json::json!([]),
+            bcc: serde_json::json!([]),
+            reply_to: serde_json::json!([]),
+            date_ms: 1000,
+            gm_msgid: Some(42),
+            gm_labels: vec!["\\Inbox".into(), "Mails Ventas".into()],
+            ..Default::default()
+        };
+        // no Message-ID header: only X-GM-MSGID ties the two copies together
+        let a = s.insert_message(&m(inbox, 1)).unwrap();
+        let b = s.insert_message(&m(all, 9)).unwrap();
+        assert_eq!(s.thread_of_message(a).unwrap(), s.thread_of_message(b).unwrap());
+        let rows = s.thread_rows(&ListFilter::Folder(ventas), 10).unwrap();
+        assert_eq!(rows.len(), 1, "label folder finds its mail through X-GM-LABELS");
+        assert_eq!(rows[0].labels, vec!["Mails Ventas".to_string()], "system labels are hidden");
+        // the label removed in Gmail web: gone from the label view
+        s.set_gm_labels(inbox, 1, &["\\Inbox".into()]).unwrap();
+        s.set_gm_labels(all, 9, &[]).unwrap();
+        assert!(s.thread_rows(&ListFilter::Folder(ventas), 10).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod search_index_tests {
+    use super::*;
+
+    #[test]
+    fn deleted_mail_leaves_the_search_index() {
+        let s = Store::in_memory().unwrap();
+        s.upsert_account(&Account { email: "u@x.com".into(), ..Default::default() }).unwrap();
+        let inbox = s.upsert_folder("u@x.com", "INBOX", "Inbox", Some("/"), Some("inbox"), true).unwrap();
+        let m = |uid, subject: &str| NewMessage {
+            account: "u@x.com".into(),
+            folder_id: inbox,
+            uid,
+            subject: subject.into(),
+            from_addr: "a@b.com".into(),
+            to: serde_json::json!([]),
+            cc: serde_json::json!([]),
+            bcc: serde_json::json!([]),
+            reply_to: serde_json::json!([]),
+            ..Default::default()
+        };
+        let old = s.insert_message(&m(1, "Vendiste en Amazon")).unwrap();
+        s.delete_uids(inbox, &[1]).unwrap();
+        // the next message gets the freed id
+        let new = s.insert_message(&m(2, "Reportes diarios")).unwrap();
+        assert_eq!(old, new);
+        assert!(s.thread_rows(&ListFilter::Search("vendiste".into()), 10).unwrap().is_empty());
+        assert_eq!(s.thread_rows(&ListFilter::Search("reportes".into()), 10).unwrap().len(), 1);
     }
 }

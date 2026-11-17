@@ -1,4 +1,5 @@
 mod ai;
+mod ai_cli;
 mod ai_inbox;
 mod ai_settings;
 mod assistant;
@@ -29,7 +30,24 @@ fn main() {
     }
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!(
-            "{APP_NAME} {}\n\nUsage: {APP_ID} [mailto:URL] [--compose] [--import-thunderbird[=EMAILS]] [--add-account=FILE] [--check-update] [--version]",
+            "{APP_NAME} {}\n\
+            \n\
+            Usage: {APP_ID} [mailto:URL] [--compose]\n\
+            \n\
+            AI commands (offline mode, no store needed):\n\
+            \
+                --ai-briefing              Daily briefing from unread mail\n\
+                --ai-summarize --thread=ID  Summarize a conversation\n\
+                --ai-phishing --message=ID  Check a message for phishing\n\
+                --ai-classify [--folder=ID] Classify messages\n\
+                --ai-search \"query\"         Natural language → search query\n\
+                --ai-smart-replies --thread=ID  Smart replies for a thread\n\
+                --ai-expects-reply --message=ID  Check if a sent email expects a reply\n\
+                --ai-proofread \"text\"       Proofread a draft\n\
+                --ai-translate-draft \"text\" --to=LANGUAGE  Translate a draft\n\
+                --ai-subject-ideas --body=\"text\"  Generate subject line ideas\n\
+            \n\
+            Other flags: [--import-thunderbird[=EMAILS]] [--add-account=FILE] [--check-update] [--version]",
             env!("CARGO_PKG_VERSION")
         );
         return;
@@ -55,6 +73,219 @@ fn main() {
         }
         return;
     }
+
+    // AI CLI commands: standalone, no GUI needed
+    // These read from the existing store and call the AI features directly
+    {
+        let args: Vec<String> = std::env::args().collect();
+        // Only AI CLI runs offline; a normal GUI launch must keep syncing mail.
+        if args.iter().any(|a| a.starts_with("--ai-")) {
+            std::env::set_var("RUSTY_INBOX_OFFLINE", "1");
+            // Initialize the engine (reads local SQLite store)
+            engine::core().store();
+        }
+
+        // --ai-briefing
+        if args.iter().any(|a| a == "--ai-briefing") {
+            match ai_cli::briefing() {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-summarize --thread=ID
+        if let Some(thread_arg) = args.iter().find(|a| a.starts_with("--ai-summarize")) {
+            let thread_id = thread_arg
+                .split_once('=')
+                .and_then(|(_, v)| v.parse::<i64>().ok())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-summarize").nth(1).and_then(|v| v.parse::<i64>().ok())
+                });
+            match thread_id {
+                Some(id) => match ai_cli::summarize(id) {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                },
+                None => {
+                    eprintln!("--ai-summarize requires --thread=ID");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-phishing --message=ID
+        if let Some(msg_arg) = args.iter().find(|a| a.starts_with("--ai-phishing")) {
+            let message_id = msg_arg
+                .split_once('=')
+                .and_then(|(_, v)| v.parse::<i64>().ok())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-phishing").nth(1).and_then(|v| v.parse::<i64>().ok())
+                });
+            match message_id {
+                Some(id) => match ai_cli::phishing(id) {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                },
+                None => {
+                    eprintln!("--ai-phishing requires --message=ID");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-classify [--folder=ID]
+        if args.iter().any(|a| a == "--ai-classify") {
+            let folder_id = args.iter().find_map(|a| {
+                if a.starts_with("--folder=") {
+                    a.strip_prefix("--folder=").and_then(|v| v.parse::<i64>().ok())
+                } else {
+                    None
+                }
+            });
+            match ai_cli::classify(folder_id) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-search "query"
+        if let Some(search_arg) = args.iter().find(|a| a.starts_with("--ai-search")) {
+            let query = search_arg
+                .split_once('=')
+                .map(|(_, v)| v.to_string())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-search").nth(1).cloned()
+                })
+                .unwrap_or_default();
+            match ai_cli::search(&query) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-smart-replies --thread=ID
+        if let Some(sr_arg) = args.iter().find(|a| a.starts_with("--ai-smart-replies")) {
+            let thread_id = sr_arg
+                .split_once('=')
+                .and_then(|(_, v)| v.parse::<i64>().ok())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-smart-replies").nth(1).and_then(|v| v.parse::<i64>().ok())
+                });
+            match thread_id {
+                Some(id) => match ai_cli::smart_replies(id) {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                },
+                None => {
+                    eprintln!("--ai-smart-replies requires --thread=ID");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-expects-reply --message=ID
+        if let Some(er_arg) = args.iter().find(|a| a.starts_with("--ai-expects-reply")) {
+            let message_id = er_arg
+                .split_once('=')
+                .and_then(|(_, v)| v.parse::<i64>().ok())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-expects-reply").nth(1).and_then(|v| v.parse::<i64>().ok())
+                });
+            match message_id {
+                Some(id) => match ai_cli::expects_reply(id) {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                },
+                None => {
+                    eprintln!("--ai-expects-reply requires --message=ID");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-proofread "text"
+        if let Some(pr_arg) = args.iter().find(|a| a.starts_with("--ai-proofread")) {
+            let text = pr_arg
+                .split_once('=')
+                .map(|(_, v)| v.to_string())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-proofread").nth(1).cloned()
+                })
+                .unwrap_or_default();
+            match ai_cli::proofread(&text) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-translate-draft "text" --to=LANGUAGE
+        if let Some(td_arg) = args.iter().find(|a| a.starts_with("--ai-translate-draft")) {
+            let text = td_arg
+                .split_once('=')
+                .map(|(_, v)| v.to_string())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-translate-draft").nth(1).cloned()
+                })
+                .unwrap_or_default();
+            let target = args.iter().find_map(|a| {
+                if a.starts_with("--to=") {
+                    Some(a.strip_prefix("--to").unwrap_or(a).trim().to_string())
+                } else {
+                    None
+                }
+            }).unwrap_or_else(|| "English".to_string());
+            match ai_cli::translate_draft(&text, &target) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // --ai-subject-ideas --body="text"
+        if let Some(si_arg) = args.iter().find(|a| a.starts_with("--ai-subject-ideas")) {
+            let body = si_arg
+                .split_once('=')
+                .map(|(_, v)| v.to_string())
+                .or_else(|| {
+                    args.iter().skip_while(|a| **a != "--ai-subject-ideas").nth(1).cloned()
+                })
+                .unwrap_or_default();
+            match ai_cli::subject_ideas(&body) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
     init_logging();
 
     // scripted test runs perform real actions (done, trash...): never let them reach a mail server
@@ -82,6 +313,13 @@ fn main() {
     // `rusty-inbox --import-thunderbird[=a@x.com,b@y.org]`: bring Thunderbird accounts over
     if let Some(arg) = std::env::args().find(|a| a.starts_with("--import-thunderbird")) {
         std::process::exit(import_thunderbird_cli(arg.split_once('=').map(|x| x.1).unwrap_or("")));
+    }
+
+    // The native macOS controls do not support the custom backgrounds used by the UI.
+    // Default to a customizable style unless the user explicitly selected another one.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
+        std::env::set_var("QT_QUICK_CONTROLS_STYLE", "Basic");
     }
 
     // must precede QGuiApplication (stock QtWebEngine requirement)

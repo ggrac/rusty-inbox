@@ -52,7 +52,13 @@ ApplicationWindow {
         onTheme_changed: (json) => Theme.apply(JSON.parse(json))
         onSettings_changed: (json) => win.prefs = JSON.parse(json)
         onMail_changed: win.reload()
-        onAction_done: (action) => win.reload()
+        onAction_done: (action) => { win.releaseHidden(); win.reload() }
+        onServer_search_done: (added, error) => {
+            win.serverSearching = false
+            win.serverSearchNote = error !== "" ? qsTr("Could not search the server: %1").arg(error)
+                : added > 0 ? qsTr("%n older message(s) found", "", added) : qsTr("Nothing older found on the server")
+            win.reload()
+        }
         onActivated: (request) => win.handleRequest(request)
         onSend_result: (id, subject, error) => {
             if (error === "") toast.show(subject ? qsTr("Sent: %1").arg(subject) : qsTr("Message sent"), false)
@@ -90,6 +96,8 @@ ApplicationWindow {
     property string aiStatus: ""               // quiet error of the background jobs, "" when fine
     property var briefingInfo: ({ state: "idle", has: false, markdown: "" })
     property bool searchOpen: false
+    property bool serverSearching: false
+    property string serverSearchNote: ""
     property bool asking: false
     property string askError: ""
     property int askId: -1
@@ -176,6 +184,7 @@ ApplicationWindow {
     function select(s) {
         if (s.list !== "search" && searchOpen) { searchOpen = false; asking = false; askError = ""; askId = -1; threadList.searchText = "" }
         if (s.list === "briefing") briefingInfo = JSON.parse(aiInbox.briefing_json())
+        if (s.list !== spec.list || s.query !== spec.query) serverSearchNote = ""
         spec = s
         closeThread()
         threadList.clearSelection()
@@ -287,6 +296,13 @@ ApplicationWindow {
         toast.show(qsTr("Undone"), false)
     }
 
+    // committed actions are done on the engine: stop hiding their rows (they now show only in
+    // their destination list, e.g. Done, Archive or Trash)
+    function releaseHidden() {
+        const keep = {}
+        for (const p of pending) for (const i of p.ids) if (hidden[i]) keep[i] = true
+        hidden = keep
+    }
     function commitDue(all) {
         const now = Date.now()
         const due = pending.filter(p => all || p.due <= now)
@@ -585,6 +601,7 @@ ApplicationWindow {
                 id: sidebar
                 visible: !(composerLoader.active && win.composeExpanded)
                 onCompose: win.compose("new", 0)
+                onSyncRequested: backend.sync_now()
                 appName: backend.app_name()
                 updateVersion: win.updateVersion
                 onOpenSettings: (pg) => win.openSettings(pg)
@@ -601,6 +618,11 @@ ApplicationWindow {
                 id: threadList
                 visible: !(composerLoader.active && win.composeExpanded) && win.spec.list !== "briefing"
                 aiReplyMark: win.aiFeat.needsReply === true
+                showLocation: win.spec.list === "search" || win.spec.list === "contact"
+                showServerSearch: win.spec.list === "search" && (win.spec.query || "") !== ""
+                serverSearching: win.serverSearching
+                serverSearchNote: win.serverSearchNote
+                onSearchServer: { win.serverSearching = true; win.serverSearchNote = ""; backend.search_server(win.spec.query) }
                 aiFollowMark: win.aiFeat.followUps === true
                 searchOpen: win.searchOpen
                 askAvailable: win.aiSearchOn
