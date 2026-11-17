@@ -715,6 +715,7 @@ ApplicationWindow {
                     function onAction(name) { win.perform(name, [win.openId]) }
                     function onSnooze(anchor) { win.snoozeTargets([win.openId], anchor) }
                     function onClose() { win.closeThread() }
+                    function onReloadRequested() { if (win.openId >= 0) backend.open_thread(win.openId) }
                     function onRespond(kind) { win.respond(kind) }
                     function onContact(address, name) { contactCard.show(address, name) }
                     function onOpenAttachment(id) { win.openAttachment(id) }

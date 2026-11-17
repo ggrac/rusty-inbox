@@ -16,6 +16,7 @@ Rectangle {
     signal action(string name)
     signal snooze(Item anchor)
     signal close()
+    signal reloadRequested()
     signal respond(string kind)
     signal contact(string address, string name)     // a name or address was clicked
     signal openAttachment(int id)
@@ -99,11 +100,34 @@ Rectangle {
     }
     function css(c) { return String(c) }
     function fontStack() { return (Theme.font ? "'" + Theme.font + "'," : "") + "sans-serif" }
+    // loadHtml encodes its argument as a data URL (Chromium's URL-size limit).
+    // Only a tiny bootstrap goes through it; mail is written into that document
+    // through IPC, keeping the same sandboxed message frames and no disk copies.
+    property bool pageReady: false
+    property bool bootstrapStarted: false
+    property string pendingPage: ""
+    property string loadError: ""
+    function loadPage(page) {
+        loadError = ""
+        pendingPage = page
+        if (pageReady) {
+            flushPage()
+        } else if (!bootstrapStarted) {
+            bootstrapStarted = true
+            web.loadHtml("<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>", "about:blank")
+        }
+    }
+    function flushPage() {
+        if (!pageReady || !pendingPage) return
+        const page = pendingPage
+        pendingPage = ""
+        web.runJavaScript("document.open();document.write(" + JSON.stringify(page) + ");document.close();")
+    }
     function loading() {
         renderVersion++
         lastMessages = null
         initialUnread = null
-        web.loadHtml("<html><body style=\"margin:0;background:" + css(Theme.window) + ";color:" + css(Theme.textMuted)
+        loadPage("<html><body style=\"margin:0;background:" + css(Theme.window) + ";color:" + css(Theme.textMuted)
             + ";font-family:" + fontStack() + ";padding:40px\">" + qsTr("Loading…") + "</body></html>")
     }
     property var lastMessages: null
@@ -210,7 +234,8 @@ Rectangle {
             + "<nav class='reader-controls' aria-label='" + esc(qsTr("Conversation display")) + "'><button id='expand-all'>" + esc(qsTr("Expand all")) + "</button><button id='collapse-older'>" + esc(qsTr("Collapse older messages")) + "</button></nav>" + parts.join("")
             + "<script>function fit(f){try{if(!f.closest('details.msg').open)return;f.style.height='0px';f.style.height=Math.max(f.contentDocument.body.scrollHeight,f.contentDocument.documentElement.scrollHeight)+'px'}catch(e){}}"
             + QuoteFolding.script()
-            + "var quoteHistory=" + JSON.stringify(msgs.map(m => ({text: m.text || "", html: m.html || ""}))).replace(/</g, "\\u003c") + ";"
+            + "var quoteHistory=" + JSON.stringify(msgs.slice(0, -1).map(m => ({text: m.text || "", html: m.text ? "" : (m.html || "")}))).replace(/</g, "\\u003c") + ";"
+            + "quoteHistory=quoteHistory.map(m=>(m.text||new DOMParser().parseFromString(m.html,'text/html').body.textContent||'').replace(/\\s+/g,' ').trim());"
             + "var quoteLabels=" + JSON.stringify({quote: qsTr("Show quoted text"), complete: qsTr("Show complete message"), fold: qsTr("Fold quoted text")}).replace(/</g, "\\u003c") + ";"
             + "var saved=" + JSON.stringify(state || null).replace(/</g, "\\u003c") + ";"
             + "var target=document.getElementById(" + JSON.stringify(target ? "message-" + target.id : "") + ");"
@@ -222,7 +247,7 @@ Rectangle {
             + "document.getElementById('collapse-older').onclick=()=>document.querySelectorAll('details.msg').forEach(d=>d.open=d.classList.contains('is-new')||d===target);"
             + "requestAnimationFrame(()=>{document.querySelectorAll('details[open] iframe').forEach(fit);place()});</script>"
             + "</body></html>"
-        web.loadHtml(page, "about:blank")
+        loadPage(page)
     }
 
     readonly property bool inInbox: ["inbox", "pinned", "snoozed", "folder", "contact"].indexOf(listName) >= 0
@@ -360,6 +385,23 @@ Rectangle {
         settings.javascriptCanOpenWindows: false
         settings.pluginsEnabled: false
         backgroundColor: Theme.window
+        onLoadingChanged: (info) => {
+            if (info.status === WebEngineView.LoadSucceededStatus && !root.pageReady) {
+                root.pageReady = true
+                root.flushPage()
+            } else if (info.status === WebEngineView.LoadFailedStatus) {
+                root.bootstrapStarted = false
+                root.pageReady = false
+                root.loadError = qsTr("Could not display this conversation. Please try again.")
+                console.warn("Reader page load failed", info.errorCode)
+            }
+        }
+        onRenderProcessTerminated: (status, code) => {
+            root.pageReady = false
+            root.bootstrapStarted = false
+            root.loadError = qsTr("The message viewer stopped. Please try again.")
+            console.warn("Reader renderer terminated", status, code)
+        }
 
         onNavigationRequested: (request) => {
             if (request.url.toString().startsWith(root.appLink)) {
@@ -374,5 +416,30 @@ Rectangle {
             }
         }
         onNewWindowRequested: (request) => Qt.openUrlExternally(request.requestedUrl)
+    }
+    Rectangle {
+        anchors.fill: web
+        visible: root.loadError !== ""
+        color: Theme.window
+        Column {
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - 48)
+            spacing: 16
+            Text {
+                width: parent.width
+                text: root.loadError
+                color: Theme.text
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Try again")
+                onClicked: {
+                    if (root.lastMessages) root.renderMessages(root.lastMessages, null)
+                    else { root.loading(); root.reloadRequested() }
+                }
+            }
+        }
     }
 }

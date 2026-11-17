@@ -20,6 +20,7 @@ const context = vm.createContext({
         .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"),
     css: String, fontStack: () => "sans-serif",
     attachmentChips: () => "", people: () => "", personLink: () => "",
+    loadPage(value) { html = value; },
     web: { loadHtml(value) { html = value; } },
 });
 vm.runInContext(render, context);
@@ -62,7 +63,7 @@ context.initialUnread = null;
 run([]);
 assert.doesNotMatch(html, /<details/);
 context.initialUnread = null;
-run([{ ...messages[0], html: "<p>History</p><script>untrusted()</script>" }]);
+run([{ ...messages[0], text: "", html: "<p>History</p><script>untrusted()</script>" }, messages[1]]);
 assert.match(html, /\\u003cscript>/, "history cannot break out of the trusted script");
 assert.match(html, /data-plain='false'/);
 assert.match(html, /sandbox='allow-same-origin allow-popups'/);

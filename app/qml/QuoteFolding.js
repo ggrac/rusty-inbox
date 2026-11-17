@@ -8,6 +8,7 @@ function installQuotes(frame, previous, labels, saved) {
     frame.dataset.quotesInstalled = "true";
     function normalize(text) { return text.replace(/\\s+/g, " ").trim(); }
     var history = previous.map(function(message) {
+        if (typeof message === "string") return message; // normalized once by the reader
         if (message.text) return normalize(message.text);
         return normalize(new DOMParser().parseFromString(message.html || "", "text/html").body.textContent || "");
     });
