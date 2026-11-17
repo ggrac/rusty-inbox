@@ -65,6 +65,7 @@ fn main() {
     }
     let mut icons: Vec<String> = ICONS.iter().map(|n| format!("icons/{n}.svg")).collect();
     icons.push("icons/app.png".into());
+    icons.push("qml/QuoteFolding.js".into());
     CxxQtBuilder::new_qml_module(QmlModule::new("org.rustyinbox").qml_files([
         QmlFile::from("qml/Theme.qml").singleton(true),
         "qml/Main.qml".into(),

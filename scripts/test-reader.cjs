@@ -7,7 +7,10 @@ const source = fs.readFileSync("app/qml/Reader.qml", "utf8");
 const render = source.slice(source.indexOf("    function renderMessages("),
     source.indexOf("    readonly property bool inInbox"));
 let html;
+const folding = vm.createContext({});
+vm.runInContext(fs.readFileSync("app/qml/QuoteFolding.js", "utf8"), folding);
 const context = vm.createContext({
+    QuoteFolding: folding,
     initialUnread: null, lastMessages: null, translated: null, showTr: false,
     aiPanel: { sync() {}, trReady: false },
     Theme: new Proxy({}, { get: () => "#888" }),
@@ -58,4 +61,18 @@ assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
 context.initialUnread = null;
 run([]);
 assert.doesNotMatch(html, /<details/);
+context.initialUnread = null;
+run([{ ...messages[0], html: "<p>History</p><script>untrusted()</script>" }]);
+assert.match(html, /\\u003cscript>/, "history cannot break out of the trusted script");
+assert.match(html, /data-plain='false'/);
+assert.match(html, /sandbox='allow-same-origin allow-popups'/);
+context.translated = { id: 1, text: "Translated response", target: "Spanish" };
+context.showTr = true;
+context.aiPanel.trReady = true;
+context.appLink = "https://rusty-inbox.invalid/";
+context.sparkSvg = "";
+// Emulate Qt's translated-string formatting for the translation banner.
+vm.runInContext("String.prototype.arg = function(value) { return this.replace('%1', value); }", context);
+run([messages[0]]);
+assert.match(html, /data-translated='true'/, "translations bypass quote detection");
 console.log("Reader rendering tests passed.");

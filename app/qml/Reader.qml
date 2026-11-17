@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.impl
 import QtWebEngine
+import "QuoteFolding.js" as QuoteFolding
 
 // Conversation reader: toolbar + the messages. Each message renders in its own sandboxed iframe
 // (email scripts never run, email CSS stays isolated); only this page's small script runs, to
@@ -118,7 +119,7 @@ Rectangle {
     function showMessages(msgs) {
         const version = ++renderVersion
         if (lastMessages) {
-            web.runJavaScript("(function(){var cards=Array.from(document.querySelectorAll('details.msg'));var anchor=cards.find(e=>e.getBoundingClientRect().bottom>0);return {open:cards.filter(e=>e.open).map(e=>e.id),anchor:anchor?anchor.id:'',offset:anchor?anchor.getBoundingClientRect().top:0,y:window.scrollY}})()", function(state) {
+            web.runJavaScript("(function(){var cards=Array.from(document.querySelectorAll('details.msg'));var anchor=cards.find(e=>e.getBoundingClientRect().bottom>0);var quotes={};cards.forEach(c=>{try{quotes[c.id]=Array.from(c.querySelector('iframe').contentDocument.querySelectorAll('details[data-reader-quote][open]')).map(e=>e.getAttribute('data-reader-quote'))}catch(e){}});return {open:cards.filter(e=>e.open).map(e=>e.id),quotes:quotes,anchor:anchor?anchor.id:'',offset:anchor?anchor.getBoundingClientRect().top:0,y:window.scrollY}})()", function(state) {
                 if (version === renderVersion) renderMessages(msgs, state)
             })
         } else {
@@ -172,7 +173,7 @@ Rectangle {
                 + (fromName ? " " + personLink(m.fromAddr, fromName, "addr", "<" + m.fromAddr + ">") : "") + "</div>"
                 + "<span class='date'>" + esc(new Date(m.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm")) + "</span></div>"
                 + (recipients ? "<div class='to'>" + recipients + "</div>" : "") + "</header>"
-                + banner + "<div class='paper'><iframe sandbox='allow-same-origin allow-popups' srcdoc=\"" + esc(doc) + "\"></iframe></div>"
+                + banner + "<div class='paper'><iframe data-plain='" + (!tr && !m.html) + "' data-translated='" + !!tr + "' sandbox='allow-same-origin allow-popups' srcdoc=\"" + esc(doc) + "\"></iframe></div>"
                 + files + "</details>")
         }
         const subject = msgs.length ? esc(msgs[msgs.length - 1].subject) : ""
@@ -207,12 +208,15 @@ Rectangle {
             + "a.saveall{display:inline-flex;align-items:center;gap:5px;color:" + css(Theme.accent) + ";cursor:pointer}a.saveall svg{color:" + css(Theme.accent) + "}a.saveall:hover{text-decoration:underline}"
             + "</style></head><body><h1>" + subject + "</h1>"
             + "<nav class='reader-controls' aria-label='" + esc(qsTr("Conversation display")) + "'><button id='expand-all'>" + esc(qsTr("Expand all")) + "</button><button id='collapse-older'>" + esc(qsTr("Collapse older messages")) + "</button></nav>" + parts.join("")
-            + "<script>function fit(f){try{f.style.height=f.contentDocument.documentElement.scrollHeight+'px'}catch(e){}}"
+            + "<script>function fit(f){try{if(!f.closest('details.msg').open)return;f.style.height='0px';f.style.height=Math.max(f.contentDocument.body.scrollHeight,f.contentDocument.documentElement.scrollHeight)+'px'}catch(e){}}"
+            + QuoteFolding.script()
+            + "var quoteHistory=" + JSON.stringify(msgs.map(m => ({text: m.text || "", html: m.html || ""}))).replace(/</g, "\\u003c") + ";"
+            + "var quoteLabels=" + JSON.stringify({quote: qsTr("Show quoted text"), complete: qsTr("Show complete message"), fold: qsTr("Fold quoted text")}).replace(/</g, "\\u003c") + ";"
             + "var saved=" + JSON.stringify(state || null).replace(/</g, "\\u003c") + ";"
             + "var target=document.getElementById(" + JSON.stringify(target ? "message-" + target.id : "") + ");"
             + "function place(){var a=saved&&document.getElementById(saved.anchor);if(a)window.scrollBy(0,a.getBoundingClientRect().top-saved.offset);else if(saved)window.scrollTo(0,saved.y);else if(target)target.scrollIntoView();}"
             + "function resize(f){var cards=Array.from(document.querySelectorAll('details.msg'));var a=cards.find(e=>e.getBoundingClientRect().bottom>0);var y=a?a.getBoundingClientRect().top:0;fit(f);if(a)window.scrollBy(0,a.getBoundingClientRect().top-y);}"
-            + "document.querySelectorAll('iframe').forEach(f=>{f.onload=()=>{resize(f);setTimeout(()=>resize(f),500);setTimeout(()=>resize(f),2000);try{new ResizeObserver(()=>resize(f)).observe(f.contentDocument.body)}catch(e){}}});"
+            + "document.querySelectorAll('iframe').forEach((f,i)=>{f.onload=()=>{try{if(f.dataset.translated!=='true')installQuotes(f,quoteHistory.slice(0,i),quoteLabels,saved&&saved.quotes&&saved.quotes[f.closest('details.msg').id])}catch(e){}resize(f);setTimeout(()=>resize(f),500);setTimeout(()=>resize(f),2000);try{new ResizeObserver(()=>resize(f)).observe(f.contentDocument.body)}catch(e){}}});"
             + "document.querySelectorAll('details.msg').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)d.querySelectorAll('iframe').forEach(fit)}));"
             + "document.getElementById('expand-all').onclick=()=>document.querySelectorAll('details.msg').forEach(d=>d.open=true);"
             + "document.getElementById('collapse-older').onclick=()=>document.querySelectorAll('details.msg').forEach(d=>d.open=d.classList.contains('is-new')||d===target);"
