@@ -124,7 +124,19 @@ pub fn chat_completions_body(kind: ProviderKind, req: &ChatRequest) -> Value {
     }
     let mut body = json!({"model": req.model, "messages": messages, "stream": true});
     if let Some(n) = req.max_tokens {
-        body["max_tokens"] = json!(n);
+        // Compatible servers commonly count reasoning against the same output cap.
+        // Reserve room for it rather than spending the feature's answer budget on thinking.
+        let reserve = if kind == ProviderKind::Custom {
+            match req.thinking.as_deref() {
+                Some("minimal" | "low" | "on") => 4096,
+                Some("medium") => 8192,
+                Some("high" | "xhigh" | "max" | "ultra") => 16384,
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        body["max_tokens"] = json!(n.saturating_add(reserve));
     }
     if req.json {
         body["response_format"] = json!({"type": "json_object"});
@@ -171,7 +183,8 @@ fn chat_completions(
         r => r?,
     };
     let mut out = ChatOutput { model: req.model.clone(), ..Default::default() };
-    let mut thinking_text = String::new();
+    let mut saw_reasoning = false;
+    let mut finish_reason = String::new();
     http::for_each_sse(resp, cancel, |_, data| {
         let v: Value = serde_json::from_str(data).map_err(|e| AiError::Protocol(e.to_string()))?;
         if let Some(err) = v.get("error") {
@@ -180,12 +193,14 @@ fn chat_completions(
         if let Some(m) = v["model"].as_str() {
             out.model = m.to_string();
         }
-        // Collect reasoning/thinking content separately (reasoning models put everything here)
-        if let Some(piece) = v.pointer("/choices/0/delta/thinking").and_then(Value::as_str).filter(|p| !p.is_empty()) {
-            thinking_text.push_str(piece);
+        // Detect reasoning without storing it or presenting it as the final answer.
+        for field in ["thinking", "reasoning_content", "reasoning"] {
+            if v["choices"][0]["delta"][field].as_str().is_some_and(|s| !s.is_empty()) {
+                saw_reasoning = true;
+            }
         }
-        if let Some(piece) = v.pointer("/choices/0/delta/reasoning_content").and_then(Value::as_str).filter(|p| !p.is_empty()) {
-            thinking_text.push_str(piece);
+        if let Some(reason) = v.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+            finish_reason = reason.to_string();
         }
         // Always collect the actual response content
         if let Some(piece) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
@@ -202,13 +217,17 @@ fn chat_completions(
         }
         Ok(())
     })?;
-    // Reasoning models (qwen3.6-35b-a3b, etc.) put all output in thinking, leaving content empty.
-    // When content is empty but thinking has text, use thinking as the response.
-    if out.text.trim().is_empty() && !thinking_text.trim().is_empty() {
-        out.text = thinking_text.clone();
-        on_delta(&thinking_text);
-    }
     if out.text.trim().is_empty() {
+        if finish_reason == "length" {
+            return Err(AiError::Protocol(
+                "The model reached its output token limit before producing an answer. Select Thinking Off or use a model that needs less reasoning.".into(),
+            ));
+        }
+        if saw_reasoning {
+            return Err(AiError::Protocol(
+                "The model returned reasoning but no final answer. Try Thinking Off.".into(),
+            ));
+        }
         return Err(AiError::Protocol("the model returned no text".into()));
     }
     Ok(out)
@@ -608,10 +627,14 @@ mod tests {
         assert_eq!(b["response_format"]["type"], "json_object");
         let c = chat_completions_body(ProviderKind::Custom, &req);
         assert_eq!(c["reasoning_effort"], "high");
+        assert_eq!(c["max_tokens"], 16484);
         assert!(c.get("reasoning").is_none());
         let off = ChatRequest { thinking: Some("off".into()), ..req };
         assert_eq!(chat_completions_body(ProviderKind::OpenRouter, &off)["reasoning"]["effort"], "none");
         assert_eq!(chat_completions_body(ProviderKind::Custom, &off)["reasoning_effort"], "none");
+        assert_eq!(chat_completions_body(ProviderKind::Custom, &off)["max_tokens"], 100);
+        let low = ChatRequest { thinking: Some("low".into()), ..off };
+        assert_eq!(chat_completions_body(ProviderKind::Custom, &low)["max_tokens"], 4196);
     }
 }
 
@@ -654,6 +677,18 @@ mod wire_tests {
         let s = MemorySecrets::default();
         s.set(&kind.key_secret(), key);
         s
+    }
+
+    #[test]
+    fn custom_reasoning_only_is_not_an_answer_and_reports_token_exhaustion() {
+        for field in ["reasoning", "reasoning_content", "thinking"] {
+            let reasoning = json!({"choices": [{"delta": {(field): "not a final answer"}}]}).to_string();
+            let end = json!({"choices": [{"delta": {}, "finish_reason": "length"}]}).to_string();
+            let mock = Mock::scripted(vec![Resp::sse(&[("", &reasoning), ("", &end)])]);
+            let (out, deltas) = run(ProviderKind::Custom, &mock.url, &MemorySecrets::default(), &req("m", Some("low")));
+            assert!(out.unwrap_err().to_string().contains("output token limit"));
+            assert!(deltas.is_empty());
+        }
     }
 
     fn responses_stream(text: &[&str]) -> Resp {
