@@ -12,7 +12,7 @@ mod theme;
 mod updater;
 
 /// Product name shown in the window title and notifications (rename here).
-pub const APP_NAME: &str = "Rusty Inbox";
+pub const APP_NAME: &str = "ggrac inbox";
 /// Desktop entry / Wayland app id (`rusty-inbox.desktop`, window class `rusty-inbox`).
 pub const APP_ID: &str = "rusty-inbox";
 /// Desktop file id; packaging (Flatpak) overrides it at compile time via `RUSTY_INBOX_DESKTOP_ID`.

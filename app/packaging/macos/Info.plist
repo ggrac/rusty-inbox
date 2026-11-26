@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Rusty Inbox</string>
-  <key>CFBundleDisplayName</key><string>Rusty Inbox</string>
+  <key>CFBundleName</key><string>ggrac inbox</string>
+  <key>CFBundleDisplayName</key><string>ggrac inbox</string>
   <key>CFBundleIdentifier</key><string>io.github.karem505.RustyInbox</string>
   <key>CFBundleExecutable</key><string>rusty-inbox</string>
   <key>CFBundleIconFile</key><string>rusty-inbox</string>

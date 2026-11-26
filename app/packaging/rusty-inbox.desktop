@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Rusty Inbox
+Name=ggrac inbox
 GenericName=Email Client
 Comment=Fast native email client built with Rust and Qt/QML
 Exec=rusty-inbox %u

@@ -33,7 +33,7 @@ Rectangle {
         if (!root.isCurrent(target)) root.select(target)
     }
     function accountLabel(a) { return a.name && a.name.length ? a.name : a.email }
-    property string appName: "Rusty Inbox"
+    property string appName: "ggrac inbox"
 
     readonly property var categoryInfo: ({
         personal: { label: qsTr("People"), icon: "people" },

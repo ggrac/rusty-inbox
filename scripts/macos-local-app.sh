@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build "Rusty Inbox.app" for this Mac from the local checkout (uses the Homebrew Qt it was built
+# Build "ggrac inbox.app" for this Mac from the local checkout (uses the Homebrew Qt it was built
 # against, so it is meant for this machine only; releases use macdeployqt, see release.yml).
 # Usage: scripts/macos-local-app.sh [destination dir, default ~/Applications]
 set -eu
@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 dest="${1:-$HOME/Applications}"
 cargo build --release -p rusty-inbox
 version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-app="$dest/Rusty Inbox.app"
+app="$dest/ggrac inbox.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/rusty-inbox "$app/Contents/MacOS/"
