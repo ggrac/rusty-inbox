@@ -354,7 +354,7 @@ fn openai_compatible(conn: &Connection, secrets: &dyn SecretStore) -> AiResult<V
         .map(|id| ModelInfo {
             id: id.to_string(),
             name: id.to_string(),
-            thinking: order_levels(&["low", "medium", "high"]),
+            thinking: order_levels(&["off", "low", "medium", "high"]),
             ..Default::default()
         })
         .collect())

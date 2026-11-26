@@ -1020,7 +1020,7 @@ ColumnLayout {
                 id: thinkChoice
                 current: pg.st.thinking || ""
                 values: [""].concat(pg.st.modelThinking)
-                labels: [qsTr("Off")].concat(pg.st.modelThinking.map(l => pg.levelNames[l] || l))
+                labels: [qsTr("Default")].concat(pg.st.modelThinking.map(l => pg.levelNames[l] || l))
                 onPicked: (v) => pg.act(eng.choose_thinking(v))
             }
         }
