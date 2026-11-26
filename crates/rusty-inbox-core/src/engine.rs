@@ -123,25 +123,45 @@ impl Engine {
 
     /// Apply an action to threads: `markAsSeen`, `markAsUnseen`, `pin`, `unpin`, `done`,
     /// `undone`, `snooze` (needs `until_ms`), `unsnooze`, `archive`, `moveToTrash`, `markAsSpam`,
-    /// `moveToInbox`, `permanentDelete`. Returns false for an unknown action.
+    /// `moveToInbox`, `permanentDelete`. Returns false for an unknown or failed action.
     pub async fn thread_action(&self, action: &str, tids: &[i64], until_ms: Option<i64>) -> bool {
         let store = &self.inner.store;
+        // A sync must not insert an old source-folder snapshot after a successful move.
+        // Lock in account order so multi-account actions cannot deadlock each other.
+        // Local flags (especially pinned) must be persisted immediately, not wait behind
+        // a potentially slow network sync while the UI already displays their new value.
+        let moves_mail = matches!(action,
+            "done" | "undone" | "archive" | "moveToTrash" | "markAsSpam" | "moveToInbox" | "permanentDelete");
+        let mut accounts: Vec<_> = if moves_mail {
+            tids.iter()
+                .flat_map(|t| store.thread_folder_uids(*t).unwrap_or_default())
+                .map(|(account, _, _)| account)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        accounts.sort();
+        accounts.dedup();
+        let mut guards = Vec::new();
+        for account in accounts {
+            guards.push(self.sync_lock(&account).lock_owned().await);
+        }
         match action {
-            "markAsSeen" => self.set_seen(tids, true).await,
-            "markAsUnseen" => self.set_seen(tids, false).await,
+            "markAsSeen" => return self.set_seen(tids, true).await,
+            "markAsUnseen" => return self.set_seen(tids, false).await,
             "pin" | "unpin" => {
                 let on = action == "pin";
                 for t in tids {
                     let _ = store.set_thread_flag(*t, "pinned", on);
                 }
-                self.remote_flags(tids, if on { "+" } else { "-" }, "\\Flagged").await;
+                return self.remote_flags(tids, if on { "+" } else { "-" }, "\\Flagged").await;
             }
             "done" | "undone" => {
                 // On IMAP, Done archives the conversation; Undone brings it back to the inbox.
                 for t in tids {
                     let _ = store.set_thread_flag(*t, "done", action == "done");
                 }
-                self.move_threads(tids, if action == "done" { "archive" } else { "inbox" }).await;
+                return self.move_threads(tids, if action == "done" { "archive" } else { "inbox" }).await;
             }
             "snooze" | "unsnooze" => {
                 // local only: IMAP has no snooze, the conversation stays in the server inbox
@@ -153,20 +173,31 @@ impl Engine {
                     let _ = store.set_snooze(*t, until);
                 }
             }
-            "archive" => self.move_threads(tids, "archive").await,
-            "moveToTrash" => self.move_threads(tids, "trash").await,
-            "markAsSpam" => self.move_threads(tids, "spam").await,
-            "moveToInbox" => self.move_threads(tids, "inbox").await,
+            "archive" => return self.move_threads(tids, "archive").await,
+            "moveToTrash" => return self.move_threads(tids, "trash").await,
+            "markAsSpam" => return self.move_threads(tids, "spam").await,
+            "moveToInbox" => return self.move_threads(tids, "inbox").await,
             "permanentDelete" => {
+                let mut success = true;
                 for t in tids {
+                    let mut complete = true;
                     for (acc, path, uids) in store.thread_folder_uids(*t).unwrap_or_default() {
                         if let Some(mut c) = self.connect(&acc).await {
-                            let _ = c.delete_permanently(&path, &uids).await;
+                            if let Err(e) = c.delete_permanently(&path, &uids).await {
+                                complete = false;
+                                tracing::warn!("permanent delete {path}: {e:#}");
+                            }
                             self.release(c).await;
+                        } else {
+                            complete = false;
                         }
                     }
-                    let _ = store.delete_thread_messages(*t);
+                    if complete {
+                        complete = store.delete_thread_messages(*t).is_ok();
+                    }
+                    success &= complete;
                 }
+                return success;
             }
             _ => return false,
         }
@@ -258,7 +289,7 @@ impl Engine {
         }
     }
 
-    async fn set_seen(&self, tids: &[i64], seen: bool) {
+    async fn set_seen(&self, tids: &[i64], seen: bool) -> bool {
         let store = &self.inner.store;
         let mut changed = false;
         for t in tids {
@@ -268,33 +299,50 @@ impl Engine {
             }
         }
         if changed {
-            self.remote_flags(tids, if seen { "+" } else { "-" }, "\\Seen").await;
+            let success = self.remote_flags(tids, if seen { "+" } else { "-" }, "\\Seen").await;
+            if success {
+                // A sync that was already running could overwrite the optimistic local flag
+                // before STORE acquired the account lock. Restore the confirmed value.
+                for t in tids {
+                    let _ = store.set_thread_seen(*t, seen);
+                }
+            }
+            return success;
         }
+        true
     }
 
-    async fn remote_flags(&self, tids: &[i64], op: &str, flag: &str) {
+    async fn remote_flags(&self, tids: &[i64], op: &str, flag: &str) -> bool {
         let mut by_acc: HashMap<String, Vec<(String, Vec<u32>)>> = HashMap::new();
         for t in tids {
             for (acc, path, uids) in self.inner.store.thread_folder_uids(*t).unwrap_or_default() {
                 by_acc.entry(acc).or_default().push((path, uids));
             }
         }
+        let mut success = true;
         for (acc, list) in by_acc {
+            let lock = self.sync_lock(&acc);
+            let _guard = lock.lock().await;
             if let Some(mut c) = self.connect(&acc).await {
                 for (path, uids) in list {
                     if let Err(e) = c.store_flags(&path, &uids, op, flag).await {
+                        success = false;
                         tracing::warn!("store flags {path}: {e:#}");
                     }
                 }
                 self.release(c).await;
+            } else {
+                success = false;
             }
         }
+        success
     }
 
     /// Move threads to the account folder with `role`. Locally the messages leave at once; the
     /// next sync pass brings them back from their new folder.
-    async fn move_threads(&self, tids: &[i64], role: &str) {
+    async fn move_threads(&self, tids: &[i64], role: &str) -> bool {
         let store = &self.inner.store;
+        let mut success = true;
         for t in tids {
             let mut complete = true;
             let copies = store.thread_folder_uids(*t).unwrap_or_default();
@@ -318,6 +366,7 @@ impl Engine {
                 });
                 let Some(dest) = found else {
                     complete = false;
+                    tracing::warn!("move failed: destination role {role} is unavailable");
                     continue;
                 };
                 if dest.path == path {
@@ -336,9 +385,14 @@ impl Engine {
             // Keep the local copy if any remote move failed. Deleting it would make the
             // destination list empty and the next inbox sync would resurrect the thread.
             if complete {
-                let _ = store.delete_thread_messages(*t);
+                if let Err(e) = store.delete_thread_messages(*t) {
+                    complete = false;
+                    tracing::warn!("remove moved messages from local store: {e:#}");
+                }
             }
+            success &= complete;
         }
+        success
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1039,10 +1093,10 @@ mod tests {
     async fn offline_actions_change_local_state() {
         let (e, _d, ids) = engine();
         assert_eq!(ids.len(), 3);
-        assert!(e.thread_action("pin", &ids[..1], None).await);
+        assert!(!e.thread_action("pin", &ids[..1], None).await, "offline flag update reports failure");
         assert!(e.store().thread_rows(&ListFilter::Pinned, 10).unwrap().iter().any(|r| r.thread_id == ids[0]));
         // done leaves the inbox at once, but a failed/offline move keeps the local copy in Done
-        assert!(e.thread_action("done", &ids[1..2], None).await);
+        assert!(!e.thread_action("done", &ids[1..2], None).await);
         assert!(!inbox(&e).contains(&ids[1]));
         let done = ListFilter::Inbox { account: None, done: true, category: None, with_done: false };
         assert!(e.store().thread_rows(&done, 10).unwrap().iter().any(|r| r.thread_id == ids[1]));
@@ -1058,10 +1112,72 @@ mod tests {
     #[tokio::test]
     async fn seen_flags_and_bodies_offline() {
         let (e, _d, ids) = engine();
-        assert!(e.thread_action("markAsSeen", &ids, None).await);
+        assert!(!e.thread_action("markAsSeen", &ids, None).await);
         assert!(e.store().thread_messages(ids[0]).unwrap().iter().all(|m| m.seen));
         // header-only messages report missing bodies; offline nothing can be fetched
         assert!(e.fetch_missing_bodies(ids[0]).await);
+    }
+
+    #[tokio::test]
+    async fn failed_deletes_keep_local_mail_and_report_failure() {
+        let (e, _d, ids) = engine();
+        for role in ["trash", "archive", "spam"] {
+            e.store().upsert_folder("me@example.com", role, role, Some("/"), Some(role), true).unwrap();
+        }
+        for action in ["moveToTrash", "archive", "markAsSpam", "permanentDelete"] {
+            assert!(!e.thread_action(action, &ids, None).await);
+            for id in &ids {
+                assert!(!e.store().thread_messages(*id).unwrap().is_empty());
+                assert!(inbox(&e).contains(id));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn snooze_and_unsnooze_do_not_wait_for_sync() {
+        let (e, _d, ids) = engine();
+        let lock = e.sync_lock("me@example.com");
+        let _guard = lock.lock().await;
+        for (action, until) in [("snooze", Some(i64::MAX / 2)), ("unsnooze", None)] {
+            assert!(tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                e.thread_action(action, &ids[..1], until),
+            ).await.expect("local snooze must not wait for network sync"));
+            assert_eq!(inbox(&e).contains(&ids[0]), action == "unsnooze");
+        }
+    }
+
+    #[tokio::test]
+    async fn moves_wait_for_account_sync_to_finish() {
+        let (e, _d, ids) = engine();
+        let lock = e.sync_lock("me@example.com");
+        let guard = lock.lock().await;
+        let mut action = Box::pin(e.thread_action("moveToTrash", &ids, None));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut action).await.is_err());
+        drop(guard);
+        assert!(!action.await, "offline move fails after the sync lock is released");
+    }
+
+    #[tokio::test]
+    async fn pin_is_persisted_without_waiting_for_network_sync() {
+        let (e, _d, ids) = engine();
+        let lock = e.sync_lock("me@example.com");
+        let _guard = lock.lock().await;
+        for (action, expected) in [("pin", true), ("unpin", false)] {
+            assert!(tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                e.thread_action(action, &ids[..1], None),
+            ).await.is_err(), "remote flag update waits for sync, but local pin is already saved");
+            let pinned = e.store().thread_rows(&ListFilter::Pinned, 10).unwrap();
+            assert_eq!(pinned.iter().any(|r| r.thread_id == ids[0]), expected);
+            // Old IMAP flags are message-level; they must not reset a local conversation pin.
+            let folder = e.store().folder_by_role("me@example.com", "inbox").unwrap().unwrap();
+            for uid in e.store().uids(folder.id).unwrap() {
+                e.store().set_flags(folder.id, uid, false, false).unwrap();
+            }
+            let refreshed = e.store().thread_rows(&ListFilter::Pinned, 10).unwrap();
+            assert_eq!(refreshed.iter().any(|r| r.thread_id == ids[0]), expected);
+        }
     }
 
     #[tokio::test]

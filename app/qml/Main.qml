@@ -44,6 +44,8 @@ ApplicationWindow {
     // undo: deferred moves wait here for `undoMs` before reaching the engine
     readonly property int undoMs: (prefs.undoSeconds || 5) * 1000
     property var pending: []        // {action, ids, until, due}
+    property var inFlightActions: [] // deferred actions waiting for their own engine completion
+    property var immediateActions: [] // optimistic flags retained across background reloads
     property var undoStack: []      // {kind: "deferred"|"inverse", action, ids, until}
     property var hidden: ({})       // thread id -> true while its deferred move is pending
 
@@ -52,7 +54,13 @@ ApplicationWindow {
         onTheme_changed: (json) => Theme.apply(JSON.parse(json))
         onSettings_changed: (json) => win.prefs = JSON.parse(json)
         onMail_changed: win.reload()
-        onAction_done: (action) => { win.releaseHidden(); win.reload() }
+        onAction_done: (action, idsJson, success) => {
+            const ids = JSON.parse(idsJson)
+            win.releaseHidden(action, ids)
+            win.finishImmediate(action, ids)
+            win.reload()
+            if (!success) toast.show(qsTr("The action could not be completed on the mail server. Please try again."), false)
+        }
         onServer_search_done: (added, error) => {
             win.serverSearching = false
             win.serverSearchNote = error !== "" ? qsTr("Could not search the server: %1").arg(error)
@@ -178,6 +186,8 @@ ApplicationWindow {
         if (showDoneView) query.showDone = true
         const all = JSON.parse(backend.threads_json(JSON.stringify(query), 500))
         threads = all.filter(t => !hidden[t.id])
+        for (const p of immediateActions) applyLocally(p.action, p.ids)
+        for (const p of pending.concat(inFlightActions)) if (p.keep) applyLocally(p.action, p.ids)
         sidebarModel = JSON.parse(backend.sidebar_json())
     }
 
@@ -223,8 +233,19 @@ ApplicationWindow {
     function applyLocally(action, ids) {
         const set = {}
         for (const i of ids) set[i] = true
-        const patch = ({ pin: { pinned: true }, unpin: { pinned: false }, markAsSeen: { unread: false }, markAsUnseen: { unread: true } })[action]
+        const patch = ({ pin: { pinned: true }, unpin: { pinned: false }, markAsSeen: { unread: false }, markAsUnseen: { unread: true }, done: { done: true }, undone: { done: false } })[action]
         if (patch) threads = threads.map(t => set[t.id] ? Object.assign({}, t, patch) : t)
+    }
+
+    function sendImmediate(action, ids, until) {
+        immediateActions = immediateActions.concat([{ action: action, ids: ids }])
+        applyLocally(action, ids)
+        backend.act(action, JSON.stringify(ids), until || 0)
+    }
+    function finishImmediate(action, ids) {
+        const key = JSON.stringify(ids)
+        const index = immediateActions.findIndex(p => p.action === action && JSON.stringify(p.ids) === key)
+        if (index >= 0) immediateActions = immediateActions.filter((p, i) => i !== index)
     }
 
     function perform(action, ids, until, label, silent) {
@@ -261,8 +282,7 @@ ApplicationWindow {
             if (!silent) toast.show(msg, true)
             return
         }
-        applyLocally(action, ids)
-        backend.act(action, JSON.stringify(ids), until || 0)
+        sendImmediate(action, ids, until)
         const inv = backend.inverse_of(action)
         if (!silent) {
             if (inv && !(inv === "snooze" && !until)) undoStack = undoStack.concat([{ kind: "inverse", action: inv, ids: ids, until: 0 }])
@@ -290,17 +310,19 @@ ApplicationWindow {
             hidden = h
             reload()
         } else {
-            applyLocally(e.action, e.ids)
-            backend.act(e.action, JSON.stringify(e.ids), e.until || 0)
+            sendImmediate(e.action, e.ids, e.until)
         }
         toast.show(qsTr("Undone"), false)
     }
 
     // committed actions are done on the engine: stop hiding their rows (they now show only in
     // their destination list, e.g. Done, Archive or Trash)
-    function releaseHidden() {
+    function releaseHidden(action, ids) {
+        const key = JSON.stringify(ids)
+        const index = inFlightActions.findIndex(p => p.action === action && JSON.stringify(p.ids) === key)
+        if (index >= 0) inFlightActions = inFlightActions.filter((p, i) => i !== index)
         const keep = {}
-        for (const p of pending) for (const i of p.ids) if (hidden[i]) keep[i] = true
+        for (const p of pending.concat(inFlightActions)) for (const i of p.ids) if (hidden[i]) keep[i] = true
         hidden = keep
     }
     function commitDue(all) {
@@ -309,6 +331,7 @@ ApplicationWindow {
         if (!due.length) return
         pending = pending.filter(p => due.indexOf(p) < 0)
         for (const p of due) {
+            if (!all) inFlightActions = inFlightActions.concat([p])
             if (all) backend.act_now(p.action, JSON.stringify(p.ids), p.until)
             else backend.act(p.action, JSON.stringify(p.ids), p.until)
         }

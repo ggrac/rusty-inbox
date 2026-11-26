@@ -219,7 +219,7 @@ pub mod qobject {
         fn thread_loaded(self: Pin<&mut Backend>, thread_id: i64, messages_json: QString);
 
         #[qsignal]
-        fn action_done(self: Pin<&mut Backend>, action: QString);
+        fn action_done(self: Pin<&mut Backend>, action: QString, ids_json: QString, success: bool);
 
         /// Search the mail servers too (older mail than is synced); emits `server_search_done`.
         #[qinvokable]
@@ -636,11 +636,14 @@ impl qobject::Backend {
         let ids = engine::ids_of(&ids_json.to_string());
         let until = (until_ms > 0).then_some(until_ms);
         engine::runtime().spawn(async move {
-            if !engine::core().thread_action(&action, &ids, until).await {
-                tracing::warn!("unknown action {action}");
+            let success = engine::core().thread_action(&action, &ids, until).await;
+            if !success {
+                tracing::warn!("action failed or unsupported: {action}");
             }
-            let _ =
-                qt.queue(move |mut obj: Pin<&mut qobject::Backend>| obj.as_mut().action_done(QString::from(&action)));
+            let ids_json = serde_json::to_string(&ids).unwrap_or_default();
+            let _ = qt.queue(move |mut obj: Pin<&mut qobject::Backend>| {
+                obj.as_mut().action_done(QString::from(&action), QString::from(&ids_json), success)
+            });
         });
     }
 
