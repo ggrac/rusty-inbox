@@ -134,7 +134,8 @@ pub fn chat_completions_body(kind: ProviderKind, req: &ChatRequest) -> Value {
         (ProviderKind::OpenRouter, Some("off")) => body["reasoning"] = json!({"effort": "none", "exclude": true}),
         (ProviderKind::OpenRouter, Some("on")) => body["reasoning"] = json!({"enabled": true, "exclude": true}),
         (ProviderKind::OpenRouter, Some(level)) => body["reasoning"] = json!({"effort": level, "exclude": true}),
-        (_, Some("off" | "on")) => {}
+        (_, Some("off")) => body["reasoning_effort"] = json!("none"),
+        (_, Some("on")) => {}
         (_, Some(level)) => body["reasoning_effort"] = json!(level),
     }
     body
@@ -610,7 +611,7 @@ mod tests {
         assert!(c.get("reasoning").is_none());
         let off = ChatRequest { thinking: Some("off".into()), ..req };
         assert_eq!(chat_completions_body(ProviderKind::OpenRouter, &off)["reasoning"]["effort"], "none");
-        assert!(chat_completions_body(ProviderKind::Custom, &off).get("reasoning_effort").is_none());
+        assert_eq!(chat_completions_body(ProviderKind::Custom, &off)["reasoning_effort"], "none");
     }
 }
 
