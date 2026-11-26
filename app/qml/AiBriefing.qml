@@ -10,11 +10,30 @@ Rectangle {
 
     property var info: ({ state: "idle", has: false, markdown: "", day: "", error: "" })
     signal refresh()
+    signal cancel()
     signal openMessage(int id)
 
     readonly property bool loading: info.state === "loading"
     readonly property bool failed: info.state === "error"
     readonly property bool empty: info.has === true && (info.markdown || "") === ""
+    property double clockMs: Date.now()
+    readonly property int elapsedSeconds: Math.max(0, Math.floor((clockMs - (info.startedMs || clockMs)) / 1000))
+    Timer {
+        interval: 1000
+        running: root.loading
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: root.clockMs = Date.now()
+    }
+    function phaseLabel() {
+        switch (info.phase) {
+        case "queued": return qsTr("Queued — waiting for other AI tasks")
+        case "preparing": return qsTr("Preparing unread messages")
+        case "writing": return qsTr("Receiving the briefing")
+        case "cancelling": return qsTr("Cancelling — waiting for the current request to finish")
+        default: return qsTr("Waiting for the model — it may be reasoning")
+        }
+    }
 
     function dayLabel() {
         if (!info.day) return ""
@@ -58,7 +77,7 @@ Rectangle {
             width: refreshRow.width + 20
             height: 30
             radius: 8
-            opacity: root.loading ? 0.5 : 1
+            opacity: root.loading ? 0.75 : 1
             color: rh.hovered && !root.loading ? Theme.hover : "transparent"
             border.color: Theme.border
             Behavior on color { ColorAnimation { duration: Theme.fast } }
@@ -74,16 +93,71 @@ Rectangle {
                     color: Theme.icon
                     RotationAnimator on rotation { running: root.loading; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
                 }
-                Text { text: qsTr("Refresh"); font.pixelSize: 13; color: Theme.text; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: root.loading ? qsTr("Working…") : qsTr("Refresh"); font.pixelSize: 13; color: Theme.text; anchors.verticalCenter: parent.verticalCenter }
             }
             HoverHandler { id: rh; cursorShape: Qt.PointingHandCursor }
             TapHandler { enabled: !root.loading; onTapped: root.refresh() }
         }
     }
 
+    Rectangle {
+        id: activity
+        objectName: "briefingActivity"
+        anchors.top: head.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 16
+        visible: root.loading
+        height: visible ? activityCol.height + 28 : 0
+        radius: 10
+        color: Theme.surface
+        border.color: Theme.accent
+        BusyIndicator {
+            x: 12; y: 14; width: 32; height: 32
+            running: root.loading
+        }
+        Column {
+            id: activityCol
+            x: 56; y: 14
+            width: Math.max(1, parent.width - 176)
+            spacing: 6
+            Text {
+                width: parent.width
+                text: qsTr("Generating your briefing…")
+                wrapMode: Text.Wrap
+                color: Theme.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width
+                text: root.phaseLabel() + " · " + qsTr("%1 s elapsed").arg(root.elapsedSeconds)
+                wrapMode: Text.Wrap
+                color: Theme.text; font.pixelSize: 13
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+            Text {
+                width: parent.width
+                visible: root.elapsedSeconds >= 20 || (root.info.markdown || "") !== ""
+                text: root.elapsedSeconds >= 20
+                    ? qsTr("This is taking a while. You can keep using the app or cancel. The previous briefing stays available.")
+                    : qsTr("Your previous briefing stays available below.")
+                wrapMode: Text.Wrap
+                color: Theme.textMuted; font.pixelSize: 12
+            }
+        }
+        Button {
+            objectName: "briefingCancel"
+            anchors.right: parent.right; anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Cancel")
+            enabled: root.info.phase !== "cancelling"
+            onClicked: root.cancel()
+        }
+    }
+
     Flickable {
         id: flick
-        anchors.top: head.bottom
+        anchors.top: root.loading ? activity.bottom : head.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -106,7 +180,7 @@ Rectangle {
             font.pixelSize: 14
             lineHeight: 1.25
             color: Theme.text
-            opacity: root.loading ? 0.45 : 1
+            opacity: 1
             Behavior on opacity { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
             onLinkActivated: (link) => {
                 if (link.indexOf("mail:") === 0) root.openMessage(parseInt(link.substring(5)))
@@ -116,14 +190,6 @@ Rectangle {
         }
     }
 
-    // loading: first briefing
-    Column {
-        anchors.centerIn: parent
-        spacing: 10
-        visible: root.loading && (info.markdown || "") === ""
-        BusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; running: parent.visible; width: 32; height: 32 }
-        Text { text: qsTr("Writing your briefing…"); font.pixelSize: 14; color: Theme.textMuted; anchors.horizontalCenter: parent.horizontalCenter }
-    }
     // nothing unread
     Text {
         anchors.centerIn: parent

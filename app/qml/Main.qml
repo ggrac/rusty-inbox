@@ -659,6 +659,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 info: win.briefingInfo
                 onRefresh: { aiInbox.refresh_briefing(); win.briefingInfo = JSON.parse(aiInbox.briefing_json()) }
+                onCancel: aiInbox.cancel_briefing()
                 onOpenMessage: (id) => {
                     const t = aiInbox.thread_of_message(id)
                     if (t <= 0) { toast.show(qsTr("That message is no longer here"), false); return }

@@ -52,6 +52,9 @@ pub mod qobject {
         #[qinvokable]
         fn refresh_briefing(self: &AiInbox);
 
+        #[qinvokable]
+        fn cancel_briefing(self: &AiInbox);
+
         /// Turn a question into a search query; answers with `ask_done(id, query, error)`. Returns the id.
         #[qinvokable]
         fn ask(self: Pin<&mut AiInbox>, question: &QString) -> i64;
@@ -141,6 +144,8 @@ struct Shared {
     bad_answers: HashMap<i64, u8>,
     briefing_busy: bool,
     briefing_error: String,
+    briefing_phase: String,
+    briefing_started_ms: i64,
 }
 
 struct Runner {
@@ -148,6 +153,7 @@ struct Runner {
     cv: Condvar,
     shared: Mutex<Shared>,
     qt: Mutex<Option<Qt>>,
+    briefing_cancel: AtomicBool,
 }
 
 fn runner() -> &'static Runner {
@@ -157,6 +163,7 @@ fn runner() -> &'static Runner {
         cv: Condvar::new(),
         shared: Default::default(),
         qt: Mutex::new(None),
+        briefing_cancel: AtomicBool::new(false),
     })
 }
 
@@ -234,15 +241,27 @@ impl qobject::AiInbox {
 
     fn refresh_briefing(&self) {
         let r = runner();
+        if let Ok(mut s) = r.shared.lock() {
+            if s.briefing_busy {
+                return;
+            }
+            r.briefing_cancel.store(false, Ordering::Relaxed);
+            s.briefing_busy = true;
+            s.briefing_error.clear();
+            s.briefing_phase = "queued".into();
+            s.briefing_started_ms = now_ms();
+        }
         if let Ok(mut w) = r.wake.lock() {
             w.briefing = true;
             w.poke = true;
         }
-        if let Ok(mut s) = r.shared.lock() {
-            s.briefing_busy = true;
-            s.briefing_error.clear();
-        }
+        emit_briefing();
         r.cv.notify_one();
+    }
+
+    fn cancel_briefing(&self) {
+        runner().briefing_cancel.store(true, Ordering::Relaxed);
+        briefing_phase("cancelling");
     }
 
     fn ask(self: Pin<&mut Self>, question: &QString) -> i64 {
@@ -308,7 +327,9 @@ fn features() -> serde_json::Value {
 
 fn briefing_state() -> serde_json::Value {
     let store = engine::core().store();
-    let (busy, error) = runner().shared.lock().map(|s| (s.briefing_busy, s.briefing_error.clone())).unwrap_or_default();
+    let (busy, error, phase, started_ms) = runner().shared.lock()
+        .map(|s| (s.briefing_busy, s.briefing_error.clone(), s.briefing_phase.clone(), s.briefing_started_ms))
+        .unwrap_or_default();
     let latest = store.ai_latest_briefing().ok().flatten();
     let state = if busy {
         "loading"
@@ -320,6 +341,8 @@ fn briefing_state() -> serde_json::Value {
     serde_json::json!({
         "state": state,
         "error": error,
+        "phase": phase,
+        "startedMs": started_ms,
         "day": latest.as_ref().map(|l| l.0.clone()).unwrap_or_default(),
         "markdown": latest.as_ref().map(|l| l.1.clone()).unwrap_or_default(),
         "atMs": latest.as_ref().map(|l| l.2).unwrap_or(0),
@@ -699,6 +722,14 @@ fn finish_briefing(error: &str) {
     if let Ok(mut s) = runner().shared.lock() {
         s.briefing_busy = false;
         s.briefing_error = error.to_string();
+        s.briefing_phase.clear();
+    }
+    emit_briefing();
+}
+
+fn briefing_phase(phase: &str) {
+    if let Ok(mut s) = runner().shared.lock() {
+        s.briefing_phase = phase.into();
     }
     emit_briefing();
 }
@@ -713,10 +744,18 @@ fn write_briefing(store: &Store, allowed: &[String], me: &str, forced: bool, sch
             return;
         }
         if let Ok(mut s) = runner().shared.lock() {
+            runner().briefing_cancel.store(false, Ordering::Relaxed);
             s.briefing_busy = true;
+            s.briefing_started_ms = now_ms();
+            s.briefing_error.clear();
         }
         emit_briefing();
     }
+    if runner().briefing_cancel.load(Ordering::Relaxed) {
+        finish_briefing("");
+        return;
+    }
+    briefing_phase("preparing");
     let unread = store.ai_unread_inbox(allowed, org::BRIEFING_MAX).unwrap_or_default();
     if unread.is_empty() {
         let _ = store.ai_save_briefing(&day, "", now_ms());
@@ -729,8 +768,19 @@ fn write_briefing(store: &Store, allowed: &[String], me: &str, forced: bool, sch
     }
     let mails: Vec<MailForAi> = unread.iter().map(|m| for_ai(m, false)).collect();
     let req = org::briefing(&mails, me, &ai::lang());
-    let result = ai::run(req, &mut |_| {}, &AtomicBool::new(false))
+    briefing_phase("waiting");
+    let mut receiving = false;
+    let result = ai::run(req, &mut |_| {
+        if !receiving && !runner().briefing_cancel.load(Ordering::Relaxed) {
+            receiving = true;
+            briefing_phase("writing");
+        }
+    }, &runner().briefing_cancel)
         .and_then(|o| org::parse_briefing(&o.text, &mails).ok_or_else(|| "The model's answer was empty.".to_string()));
+    if runner().briefing_cancel.load(Ordering::Relaxed) {
+        finish_briefing("");
+        return;
+    }
     match result {
         Ok(md) => {
             let _ = store.ai_save_briefing(&day, &md, now_ms());
