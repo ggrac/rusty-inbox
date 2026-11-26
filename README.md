@@ -1,3 +1,27 @@
+## ggrac inbox — versión personalizada
+
+Este fork contiene las personalizaciones de **ggrac** sobre
+[Rusty Inbox](https://github.com/karem505/rusty-inbox), de Karem Aboelmakarem y sus colaboradores.
+Se conservan las licencias MIT / Apache-2.0 y la documentación original a continuación.
+
+- **`main`**: referencia del proyecto original; no se actualiza automáticamente.
+- **`personalizado`**: rama predeterminada con los ajustes de este fork.
+- [Ver todos los cambios respecto a main](https://github.com/ggrac/rusty-inbox/compare/main...personalizado).
+
+### Personalizaciones
+
+- Nombre de la aplicación **ggrac inbox** e iconos personalizados.
+- Empaquetado local para macOS mediante `scripts/macos-local-app.sh`.
+- Lector de conversaciones centrado en mensajes no leídos, historial plegable y controles
+  para mostrar mensajes completos y texto citado.
+- Carga de conversaciones grandes sin depender de URLs de datos de WebEngine.
+- Contexto de respuesta enlazado y selección de mensajes individuales en conversaciones.
+- Resúmenes de IA y asuntos pendientes con enlaces a los mensajes de origen.
+- Corrección de **Thinking Off** en proveedores Custom compatibles con OpenAI:
+  envía `reasoning_effort: "none"` para desactivar el razonamiento.
+
+---
+
 <div align="center">
 
 <img src="app/packaging/icons/rusty-inbox-256.png" width="112" alt="Rusty Inbox icon">
