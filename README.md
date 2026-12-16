@@ -8,7 +8,12 @@ Se conservan las licencias MIT / Apache-2.0 y la documentación original a conti
 - **`personalizado`**: rama predeterminada con los ajustes de este fork.
 - [Ver todos los cambios respecto a main](https://github.com/ggrac/rusty-inbox/compare/main...personalizado).
 
+[Versiones de ggrac inbox](https://github.com/ggrac/rusty-inbox/releases)
+
 ### Personalizaciones
+
+- En **Settings → Appearance**, elige **Default** o **Spark** y el modo claro, oscuro o del sistema.
+  En Spark, pulsa el título de la bandeja para cambiar la agrupación de los mensajes.
 
 - Nombre de la aplicación **ggrac inbox** e iconos personalizados.
 - Empaquetado local para macOS mediante `scripts/macos-local-app.sh`.
