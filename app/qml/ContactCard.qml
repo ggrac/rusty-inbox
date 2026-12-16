@@ -251,6 +251,7 @@ Popup {
                     Text {
                         width: parent.width
                         text: trow.modelData.subject || qsTr("(no subject)")
+                        textFormat: Text.PlainText
                         color: Theme.text
                         font.pixelSize: 13
                         font.weight: trow.modelData.unread ? Font.DemiBold : Font.Normal
@@ -259,6 +260,7 @@ Popup {
                     Text {
                         width: parent.width
                         text: trow.modelData.preview
+                        textFormat: Text.PlainText
                         color: Theme.textMuted
                         font.pixelSize: 12
                         elide: Text.ElideRight

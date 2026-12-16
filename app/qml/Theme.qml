@@ -54,7 +54,11 @@ QtObject {
         const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         const a = (href, label) => "<a href=\"" + esc(href) + "\" style=\"color:" + String(accent) + "\">" + label + "</a>"
         return String(md || "")
-            .replace(/(!?)\[([^\]\n]+)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g, (m, bang, label, href) => bang ? m : a(href, label))
+            // AI output is untrusted: inline images can trigger a Qt Quick
+            // asynchronous image-loading crash (including invalid mail: URLs).
+            .replace(/<img\b[^>]*>/gi, "")
+            .replace(/!\[([^\]\n]*)\]\s*\[[^\]\n]*\]/g, (m, label) => esc(label))
+            .replace(/(!?)\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g, (m, bang, label, href) => bang ? esc(label) : a(href, label))
             .replace(/<((?:https?|mailto):[^>\s]+)>/g, (m, href) => a(href, esc(href)))
             .replace(/(^|[\s(])((?:https?:\/\/|www\.)[^\s<>()]+[^\s<>().,;:!?'"])/gm, (m, pre, href, at, all) =>
                 pre === "(" && all[at - 1] === "]" ? m : pre + a(href.indexOf("www.") === 0 ? "https://" + href : href, esc(href)))

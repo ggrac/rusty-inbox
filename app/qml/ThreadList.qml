@@ -697,6 +697,7 @@ Rectangle {
                         id: senderText
                         width: parent.width - meta.width - 8
                         text: row.sender + (row.count > 1 ? "  " + row.count : "")
+                        textFormat: Text.PlainText
                         elide: Text.ElideRight
                         font.pixelSize: Theme.spark ? 15 : 14
                         font.weight: row.unread || Theme.spark ? Font.DemiBold : Font.Normal
@@ -765,6 +766,9 @@ Rectangle {
                     visible: root.showPreview && !root.compact
                     width: parent.width
                     text: row.preview
+                    // Mail previews are untrusted text, not HTML. AutoText can
+                    // load inline images and crash Qt during asynchronous replies.
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.pixelSize: Theme.spark ? 14 : 12
                     color: Theme.textMuted
