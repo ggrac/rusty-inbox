@@ -15,20 +15,21 @@ Rectangle {
     signal submit(string text, bool ask)
     signal closed()
 
+    function continueInput() { input.forceActiveFocus(); input.cursorPosition = input.length }
     function focusInput() { input.forceActiveFocus(); input.selectAll() }
 
     color: Theme.list
-    implicitHeight: 48 + (note.visible ? note.height + 6 : 0)
+    implicitHeight: (Theme.spark ? 86 : 48) + (note.visible ? note.height + 6 : 0)
     clip: true
 
     Rectangle {
         id: field
-        x: 10
-        y: 8
-        width: parent.width - 20
-        height: 32
+        x: Theme.spark ? 24 : 10
+        y: Theme.spark ? 24 : 8
+        width: parent.width - 2 * x
+        height: Theme.spark ? 42 : 32
         radius: 8
-        color: Theme.surface
+        color: Theme.spark ? Theme.list : Theme.surface
         border.color: input.activeFocus ? Theme.accent : Theme.border
         border.width: input.activeFocus ? 1.5 : 1
         Behavior on border.color { ColorAnimation { duration: Theme.fast } }
@@ -95,7 +96,7 @@ Rectangle {
     Text {
         id: note
         x: 14
-        y: 46
+        y: Theme.spark ? 76 : 46
         width: parent.width - 28
         visible: text !== ""
         text: root.error

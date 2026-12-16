@@ -14,7 +14,7 @@ Rectangle {
 
     width: size
     height: size
-    radius: 7
+    radius: Theme.spark ? size / 2 : 7
     color: active ? Theme.selected : (hover.hovered ? Theme.hover : "transparent")
     Behavior on color { ColorAnimation { duration: Theme.fast } }
     scale: tap.pressed ? 0.9 : 1
@@ -22,7 +22,7 @@ Rectangle {
 
     IconImage {
         anchors.centerIn: parent
-        width: Math.round(root.size * 0.6)
+        width: Math.round(root.size * (Theme.spark ? 0.68 : 0.6))
         height: width
         sourceSize: Qt.size(width * 2, height * 2)
         source: "qrc:/qt/qml/org/rustyinbox/icons/" + root.icon + ".svg"

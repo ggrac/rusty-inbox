@@ -129,6 +129,7 @@ pub fn palette(colors: &HashMap<String, String>, font: Option<&str>, source: &st
     let avatars: Vec<Value> =
         ["red", "orange", "yellow", "green", "cyan", "blue", "magenta"].iter().map(|k| Value::String(get(k))).collect();
     p.insert("avatars".into(), Value::Array(avatars));
+    p.insert("spark".into(), Value::Bool(false));
     p.insert("dark".into(), Value::Bool(dark));
     p.insert("font".into(), font.map(|f| Value::String(f.to_string())).unwrap_or(Value::Null));
     p.insert("source".into(), Value::String(source.to_string()));
@@ -167,23 +168,59 @@ const DARK: [(&str, &str); 19] = [
     ("mode", "dark"),
 ];
 
-fn mode_cell() -> &'static std::sync::Mutex<String> {
-    static MODE: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
-    MODE.get_or_init(|| std::sync::Mutex::new("system".into()))
+#[derive(Clone)]
+struct Appearance {
+    mode: String,
+    spark: bool,
 }
 
-/// "system" (follow the Omarchy theme), "light" or "dark" (built-in palettes).
-pub fn set_mode(mode: &str) {
-    *mode_cell().lock().unwrap() = mode.to_string();
+static APPEARANCE: std::sync::Mutex<Appearance> =
+    std::sync::Mutex::new(Appearance { mode: String::new(), spark: false });
+
+pub fn set_appearance(mode: &str, template: &str) {
+    *APPEARANCE.lock().unwrap() = Appearance { mode: mode.into(), spark: template == "spark" };
+}
+
+// Spark follows the resolved brightness and font, including when Omarchy changes.
+fn spark_palette(base: &Value) -> Value {
+    let dark = base["dark"] == true;
+    let mut p = builtin_colors(dark, base["font"].as_str(), "spark");
+    p["spark"] = Value::Bool(true);
+    for (role, light, night) in [
+        ("window", "#f5f6f8", "#202123"),
+        ("sidebar", "#f1f3f6", "#282a2e"),
+        ("list", "#ffffff", "#282a2e"),
+        ("section", "#ffffff", "#282a2e"),
+        ("surface", "#ffffff", "#32353a"),
+        ("hover", "#eef3f9", "#34383e"),
+        ("selected", "#e4f3ff", "#19334f"),
+        ("navSelected", "#dceeff", "#19334f"),
+        ("border", "#e4e7eb", "#404348"),
+        ("text", "#202124", "#dce1e8"),
+        ("textStrong", "#191a1d", "#f1f3f6"),
+        ("textMuted", "#667386", "#a0aaba"),
+        ("textSubtle", "#566579", "#b2bdcb"),
+        ("icon", "#667386", "#a5b1c2"),
+        ("accent", "#0068dc", "#50aaff"),
+    ] {
+        p[role] = Value::from(if dark { night } else { light });
+    }
+    p["accentText"] = Value::from(if dark { "#102033" } else { "#ffffff" });
+    p["avatars"] = serde_json::json!(["#d8095d", "#b65111", "#087f68", "#345bdf", "#8239db", "#a545b5"]);
+    p
 }
 
 fn builtin(mode: &str) -> Value {
     let font = omarchy_font();
-    if mode == "dark" {
+    builtin_colors(mode == "dark", font.as_deref(), if mode == "dark" { "built-in dark" } else { "built-in light" })
+}
+
+fn builtin_colors(dark: bool, font: Option<&str>, source: &str) -> Value {
+    if dark {
         let c: HashMap<String, String> = DARK.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        palette(&c, font.as_deref(), "built-in dark")
+        palette(&c, font, source)
     } else {
-        palette(&HashMap::new(), font.as_deref(), "built-in light")
+        palette(&HashMap::new(), font, source)
     }
 }
 
@@ -288,9 +325,18 @@ mod portal {
 /// The current palette: the forced mode from Settings, else the first existing Omarchy theme
 /// file, else the built-in palette matching the desktop's light/dark preference.
 pub fn current() -> Value {
-    let mode = mode_cell().lock().unwrap().clone();
+    let appearance = APPEARANCE.lock().unwrap().clone();
+    let base = resolve_mode(&appearance.mode);
+    if appearance.spark {
+        spark_palette(&base)
+    } else {
+        base
+    }
+}
+
+fn resolve_mode(mode: &str) -> Value {
     if mode == "light" || mode == "dark" {
-        return builtin(&mode);
+        return builtin(mode);
     }
     for f in theme_files() {
         if let Ok(text) = std::fs::read_to_string(&f) {
@@ -427,6 +473,20 @@ red = "#ea6962"
     }
 
     #[test]
+    fn templates_preserve_mode_and_font() {
+        for dark in [false, true] {
+            let base = builtin_colors(dark, Some("Test"), "test");
+            let spark = spark_palette(&base);
+            assert_eq!(base["spark"], false);
+            assert_eq!(spark["spark"], true);
+            assert_eq!(spark["dark"], dark);
+            assert_eq!(spark["font"], "Test");
+            assert_ne!(spark["window"], spark["list"]);
+            assert_eq!(luminance(spark["list"].as_str().unwrap()) < 0.5, dark);
+        }
+    }
+
+    #[test]
     fn no_theme_gives_light_builtin() {
         let p = palette(&HashMap::new(), None, "built-in");
         assert_eq!(p["dark"], false);
@@ -492,7 +552,7 @@ red = "#ea6962"
         let _g = env_lock();
         let missing = std::env::temp_dir().join(format!("rustyinbox-no-theme-{}/colors.toml", std::process::id()));
         std::env::set_var("RUSTY_INBOX_THEME_FILE", &missing);
-        set_mode("system");
+        set_appearance("system", "default");
         std::env::set_var("RUSTY_INBOX_COLOR_SCHEME", "dark");
         let dark = current();
         std::env::set_var("RUSTY_INBOX_COLOR_SCHEME", "light");
@@ -516,7 +576,7 @@ red = "#ea6962"
         std::fs::write(&f, GRUVBOX).unwrap();
         std::env::set_var("RUSTY_INBOX_THEME_FILE", &f);
         std::env::set_var("RUSTY_INBOX_COLOR_SCHEME", "light");
-        set_mode("system");
+        set_appearance("system", "default");
         let p = current();
         std::env::remove_var("RUSTY_INBOX_COLOR_SCHEME");
         std::env::remove_var("RUSTY_INBOX_THEME_FILE");

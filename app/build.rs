@@ -71,6 +71,7 @@ fn main() {
         "qml/Main.qml".into(),
         "qml/Sidebar.qml".into(),
         "qml/ThreadList.qml".into(),
+        "qml/SparkHeader.qml".into(),
         "qml/Reader.qml".into(),
         "qml/IconButton.qml".into(),
         "qml/SnoozeMenu.qml".into(),

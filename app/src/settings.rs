@@ -18,6 +18,7 @@ pub fn defaults() -> Value {
         "closeToTray": true,         // the close button keeps the app in the status bar
         "showDoneInInbox": false,    // keep Done conversations in the inbox, marked with a check
         // appearance
+        "themeTemplate": "default",
         "themeMode": "system",       // follow the system theme, or force light / dark
         "density": "comfortable",    // row height of the conversation list
         "showAvatars": true,
@@ -60,6 +61,7 @@ pub fn choices(key: &str) -> Option<Vec<Value>> {
     match key {
         "undoSeconds" => v(&[json!(5), json!(10), json!(20), json!(30)]),
         "syncMinutes" => v(&[json!(1), json!(2), json!(5), json!(15), json!(30)]),
+        "themeTemplate" => v(&[json!("default"), json!("spark")]),
         "themeMode" => v(&[json!("system"), json!("light"), json!("dark")]),
         "density" => v(&[json!("comfortable"), json!("compact")]),
         "updateCheckDays" => v(&[json!(1), json!(7)]),
@@ -201,6 +203,9 @@ mod tests {
         assert!(validate("nope", &json!(true)).is_err());
         assert!(validate("smartInbox", &json!("yes")).is_err());
         assert!(validate("undoSeconds", &json!(7)).is_err());
+        assert_eq!(defaults()["themeTemplate"], "default");
+        assert_eq!(validate("themeTemplate", &json!("spark")), Ok(json!("spark")));
+        assert!(validate("themeTemplate", &json!("unknown")).is_err());
         assert!(validate("themeMode", &json!("blue")).is_err());
         assert_eq!(validate("themeMode", &json!("dark")), Ok(json!("dark")));
     }
@@ -237,10 +242,14 @@ mod tests {
         assert_eq!(get(&s, "undoSeconds"), json!(5));
         set(&s, "undoSeconds", &json!(20)).unwrap();
         set(&s, "smartInbox", &json!(false)).unwrap();
+        set(&s, "themeMode", &json!("dark")).unwrap();
+        set(&s, "themeTemplate", &json!("spark")).unwrap();
         assert!(set(&s, "undoSeconds", &json!(3)).is_err());
         let a = all(&s);
         assert_eq!(a["undoSeconds"], json!(20));
         assert_eq!(a["smartInbox"], json!(false));
+        assert_eq!(a["themeMode"], "dark");
+        assert_eq!(a["themeTemplate"], "spark");
         assert_eq!(a["density"], json!("comfortable"));
         // a value written behind our back with the wrong type falls back to the default
         s.set_setting("rustyInbox.density", &json!(3)).unwrap();

@@ -10,6 +10,13 @@ Rectangle {
 
     property var threads: []
     property bool smart: false
+    property bool inboxView: false
+    property bool bundleGroups: false
+    property var recentQueries: []
+    onBundleGroupsChanged: if (Theme.spark) collapsed = bundleGroups ? { notifications: true, newsletters: true } : ({})
+    signal changeInbox(int index)
+    signal inboxSettings()
+    signal compose()
     property int openId: -1
     property var selected: ({})          // thread id -> true (multi-select)
     property int focusIndex: 0
@@ -59,10 +66,15 @@ Rectangle {
     property bool serverSearching: false
     property string serverSearchNote: ""
     signal searchServer()
+    property alias layoutHeader: sparkHeader
     function focusSearch() { searchBar.focusInput() }
 
-    readonly property var groupOrder: ["pinned", "personal", "invitations", "notifications", "newsletters"]
+    readonly property bool focusList: Theme.spark && smart && bundleGroups
+    readonly property var groupOrder: focusList
+        ? ["pinned", "notifications", "newsletters", "invitations", "today", "yesterday", "week", "older"]
+        : ["pinned", "personal", "invitations", "notifications", "newsletters"]
     readonly property var groupLabel: ({
+        today: qsTr("Today"), yesterday: qsTr("Yesterday"), week: qsTr("Last 7 days"), older: qsTr("Older"),
         pinned: qsTr("Pinned"), personal: qsTr("People"), invitations: qsTr("Invitations"),
         notifications: qsTr("Notifications"), newsletters: qsTr("Newsletters"), all: ""
     })
@@ -70,13 +82,20 @@ Rectangle {
     function groupOf(t) {
         if (!smart) return "all"
         if (t.pinned) return "pinned"
-        return groupOrder.indexOf(t.category) >= 0 ? t.category : "personal"
+        if (groupOrder.indexOf(t.category) >= 0) return t.category
+        if (!focusList) return "personal"
+        const start = new Date()
+        start.setHours(0, 0, 0, 0)
+        if (t.date >= start.getTime()) return "today"
+        if (t.date >= start.setDate(start.getDate() - 1)) return "yesterday"
+        return t.date >= start.setDate(start.getDate() - 5) ? "week" : "older"
     }
 
     // Never rebuild the model synchronously from a property change: that destroys delegates whose
     // bindings may still be evaluating (it crashed in QString::operator= inside a binding update).
     onThreadsChanged: Qt.callLater(rebuild)
     onSmartChanged: Qt.callLater(rebuild)
+    onFocusListChanged: Qt.callLater(rebuild)
 
     // Reconcile the model with `threads` in place (remove, move, insert, set) so unchanged rows
     // keep their delegates: no flicker, scroll position kept, and far cheaper than clear + append.
@@ -204,7 +223,9 @@ Rectangle {
         id: bulk
         anchors.top: parent.top
         width: parent.width
-        height: 44
+        height: !Theme.spark ? 44 : root.selecting ? 76 : root.searchOpen ? 0 : 82
+        visible: height > 0
+        SparkHeader { id: sparkHeader; anchors.fill: parent; visible: Theme.spark && !root.selecting; inbox: root }
         color: root.selecting ? Theme.surface : Theme.list
         Behavior on color { ColorAnimation { duration: Theme.fast } }
         z: 2
@@ -212,7 +233,7 @@ Rectangle {
 
         // idle: title and the two selection buttons
         Row {
-            visible: !root.selecting
+            visible: !Theme.spark && !root.selecting
             anchors.verticalCenter: parent.verticalCenter
             x: 16
             spacing: 8
@@ -232,7 +253,7 @@ Rectangle {
             }
         }
         Row {
-            visible: !root.selecting
+            visible: !Theme.spark && !root.selecting
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
@@ -252,8 +273,9 @@ Rectangle {
 
         // selecting: master check box, count, select all, actions, cancel
         Row {
+            id: selectionInfo
             visible: root.selecting
-            anchors.verticalCenter: parent.verticalCenter
+            y: Theme.spark ? 9 : (parent.height - height) / 2
             x: 14
             spacing: 6
             TickBox {
@@ -280,19 +302,22 @@ Rectangle {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: root.selectAll() }
             }
-            Row {
-                spacing: 2
-                anchors.verticalCenter: parent.verticalCenter
-                enabled: root.selectedIds.length > 0
-                opacity: enabled ? 1 : 0.4
-                IconButton { icon: "done"; tip: qsTr("Done (E)"); onClicked: root.action("done", root.selectedIds) }
-                IconButton { icon: "pin"; tip: qsTr("Pin (P)"); onClicked: root.action("pin", root.selectedIds) }
-                IconButton { id: bulkSnooze; icon: "clock"; tip: qsTr("Snooze (S)"); onClicked: root.snooze(root.selectedIds, bulkSnooze) }
-                IconButton { icon: "unread"; tip: qsTr("Mark as unread (U)"); onClicked: root.action("markAsUnseen", root.selectedIds) }
-                IconButton { icon: "archive"; tip: qsTr("Archive"); onClicked: root.action("archive", root.selectedIds) }
-                IconButton { icon: "spam"; tip: qsTr("Spam (!)"); onClicked: root.action("markAsSpam", root.selectedIds) }
-                IconButton { icon: "trash"; tip: qsTr("Delete (#)"); onClicked: root.action("moveToTrash", root.selectedIds) }
-            }
+        }
+        Row {
+            anchors.left: Theme.spark ? parent.left : selectionInfo.right
+            anchors.leftMargin: Theme.spark ? 14 : 6
+            y: Theme.spark ? 38 : (parent.height - height) / 2
+            visible: root.selecting
+            spacing: 2
+            enabled: root.selectedIds.length > 0
+            opacity: enabled ? 1 : 0.4
+            IconButton { icon: "done"; tip: qsTr("Done (E)"); onClicked: root.action("done", root.selectedIds) }
+            IconButton { icon: "pin"; tip: qsTr("Pin (P)"); onClicked: root.action("pin", root.selectedIds) }
+            IconButton { id: bulkSnooze; icon: "clock"; tip: qsTr("Snooze (S)"); onClicked: root.snooze(root.selectedIds, bulkSnooze) }
+            IconButton { icon: "unread"; tip: qsTr("Mark as unread (U)"); onClicked: root.action("markAsUnseen", root.selectedIds) }
+            IconButton { icon: "archive"; tip: qsTr("Archive"); onClicked: root.action("archive", root.selectedIds) }
+            IconButton { icon: "spam"; tip: qsTr("Spam (!)"); onClicked: root.action("markAsSpam", root.selectedIds) }
+            IconButton { icon: "trash"; tip: qsTr("Delete (#)"); onClicked: root.action("moveToTrash", root.selectedIds) }
         }
         IconButton {
             visible: root.selecting
@@ -321,8 +346,79 @@ Rectangle {
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
     }
 
+    Flickable {
+        id: searchTips
+        visible: Theme.spark && root.searchOpen && !root.showServerSearch && !root.selecting
+        anchors.top: searchBar.bottom
+        anchors.bottom: parent.bottom
+        width: parent.width
+        clip: true
+        contentHeight: tips.height + 24
+        Column {
+            id: tips
+            x: 26; y: 12; width: parent.width - 52; spacing: 6
+            Text { visible: recent.visible; text: qsTr("Recent searches"); font.pixelSize: 14; color: Theme.textMuted; bottomPadding: 6 }
+            Flow {
+                id: recent
+                visible: root.recentQueries.length > 0
+                width: parent.width
+                spacing: 6
+                bottomPadding: 16
+                Repeater {
+                    model: root.recentQueries
+                    delegate: Rectangle {
+                        required property string modelData
+                        height: 30; width: Math.min(recent.width, queryLabel.implicitWidth + 38)
+                        radius: 8; border.color: Theme.border; color: over.hovered ? Theme.hover : "transparent"
+                        IconImage { x: 8; y: 8; width: 14; height: 14; source: "qrc:/qt/qml/org/rustyinbox/icons/search.svg"; color: Theme.accent }
+                        Text { id: queryLabel; x: 26; width: parent.width - 34; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: modelData; color: Theme.text; font.pixelSize: 13 }
+                        HoverHandler { id: over; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: { searchBar.text = modelData; root.submitSearch(modelData, false) } }
+                    }
+                }
+            }
+            Text { text: qsTr("Search tips"); font.pixelSize: 14; color: Theme.textMuted; bottomPadding: 8 }
+            Repeater {
+                model: [
+                    ["account", "from:", qsTr("Messages from a sender")],
+                    ["account", "to:", qsTr("Messages to a recipient")],
+                    ["mail", "subject:", qsTr("Words in the subject")],
+                    ["paperclip", "has:attachments", qsTr("With attachments")],
+                    ["folder", "in:inbox", qsTr("In the inbox")],
+                    ["sent", "in:sent", qsTr("In sent mail")],
+                    ["unread", "is:unread", qsTr("Unread conversations")],
+                    ["pin", "is:pinned", qsTr("Pinned conversations")]
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    height: 54; width: tips.width; radius: 8
+                    color: tipHover.hovered ? Theme.hover : "transparent"
+                    IconImage {
+                        x: 4; y: 9; width: 18; height: 18
+                        source: "qrc:/qt/qml/org/rustyinbox/icons/" + modelData[0] + ".svg"
+                        color: modelData[0] === "paperclip" ? "#38be50" : modelData[0] === "folder" ? "#ee9320" : Theme.accent
+                    }
+                    Column {
+                        x: 32; anchors.verticalCenter: parent.verticalCenter
+                        Text { text: modelData[1]; color: Theme.text; font.pixelSize: 15 }
+                        Text { text: modelData[2]; color: Theme.textMuted; font.pixelSize: 13 }
+                    }
+                    HoverHandler { id: tipHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler {
+                        onTapped: {
+                            searchBar.text = modelData[1]
+                            if (searchBar.text.endsWith(":")) searchBar.continueInput()
+                            else root.submitSearch(searchBar.text, false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     ListView {
         id: list
+        visible: !searchTips.visible
         anchors.top: searchBar.bottom
         anchors.left: parent.left
         anchors.right: parent.right
@@ -388,11 +484,41 @@ Rectangle {
             id: sec
             required property string section
             width: ListView.view.width
-            height: 34
+            readonly property bool bundle: Theme.spark && ["notifications", "newsletters", "invitations"].includes(section) && root.collapsed[section] === true && !root.selecting
+            readonly property var senders: bundle ? root.threads.filter(t => root.groupOf(t) === section).map(t => t.from) : []
+            height: bundle ? 72 : Theme.spark ? 42 : 34
             color: Theme.section
+            Row {
+                visible: sec.bundle
+                x: 28; spacing: 12
+                anchors.verticalCenter: parent.verticalCenter
+                Rectangle {
+                    width: 28; height: 28; radius: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Qt.alpha(categoryIcon.color, 0.14)
+                    IconImage {
+                        id: categoryIcon
+                        anchors.centerIn: parent
+                        width: 18; height: 18
+                        readonly property string glyph: ({notifications:"bell", newsletters:"news", invitations:"calendar", pinned:"pin"})[sec.section] || "people"
+                        source: "qrc:/qt/qml/org/rustyinbox/icons/" + glyph + ".svg"
+                        color: sec.section === "notifications" ? "#33be53" : sec.section === "newsletters" ? "#ff9922" : Theme.accent
+                    }
+                }
+                Column {
+                    width: sec.width - 80
+                    Row {
+                        spacing: 5
+                        Text { text: root.groupLabel[sec.section]; color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold }
+                        Text { text: sec.senders.length; color: Theme.textMuted; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                    Text { width: parent.width; text: Array.from(new Set(sec.senders)).slice(0, 4).join("   ·   "); textFormat: Text.PlainText; color: Theme.text; font.pixelSize: 14; elide: Text.ElideRight }
+                }
+            }
             readonly property int unread: { rowsModel.count; return root.unreadIn(section) }
             Row {
-                x: 14
+                visible: !sec.bundle
+                x: Theme.spark ? 22 : 14
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
                 TickBox {
@@ -415,9 +541,9 @@ Rectangle {
                 }
                 Text {
                     text: root.groupLabel[sec.section] || sec.section
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    font.capitalization: Font.AllUppercase
+                    font.pixelSize: Theme.spark ? 14 : 12
+                    font.weight: Theme.spark ? Font.Normal : Font.DemiBold
+                    font.capitalization: Theme.spark ? Font.MixedCase : Font.AllUppercase
                     color: Theme.textSubtle
                 }
                 Text {
@@ -504,7 +630,7 @@ Rectangle {
 
             // keyboard focus marker
             Rectangle {
-                visible: row.index === root.focusIndex
+                visible: row.index === root.focusIndex && (!Theme.spark || root.activeFocus)
                 width: 3; height: parent.height
                 color: Theme.accent
             }
@@ -512,9 +638,9 @@ Rectangle {
             // check box in place of the avatar while selecting (or when hovering the avatar)
             Item {
                 id: pick
-                x: 14
+                x: Theme.spark ? 28 : 14
                 anchors.verticalCenter: parent.verticalCenter
-                width: root.showAvatars ? (root.compact ? 30 : 36) : 20
+                width: root.showAvatars ? (Theme.spark ? 28 : (root.compact ? 30 : 36)) : 20
                 height: width
                 readonly property bool showBox: root.selecting || row.isSelected || avatarHover.hovered || !root.showAvatars && hover.hovered
                 HoverHandler { id: avatarHover }
@@ -534,8 +660,8 @@ Rectangle {
                 Text {
                     anchors.centerIn: parent
                     text: root.initials(row.sender)
-                    color: Theme.dark ? Theme.window : "white"
-                    font.pixelSize: 13
+                    color: Theme.avatarText
+                    font.pixelSize: Theme.spark ? 11 : 13
                     font.weight: Font.DemiBold
                 }
                 Rectangle {
@@ -545,7 +671,8 @@ Rectangle {
                     border.color: Theme.list; border.width: 1.5
                     scale: row.unread ? 1 : 0
                     Behavior on scale { NumberAnimation { duration: Theme.normal; easing.type: Easing.OutBack } }
-                    anchors.right: parent.right; anchors.top: parent.top
+                    x: Theme.spark ? -12 : parent.width - width
+                    y: Theme.spark ? (parent.height - height) / 2 : 0
                 }
             }
 
@@ -557,7 +684,7 @@ Rectangle {
                 anchors.right: parent.right
                 anchors.rightMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 3
+                spacing: Theme.spark ? 0 : 3
                 HoverHandler { id: contentHover }
                 ToolTip.visible: contentHover.hovered && row.aiTip !== ""
                 ToolTip.delay: 500
@@ -571,8 +698,8 @@ Rectangle {
                         width: parent.width - meta.width - 8
                         text: row.sender + (row.count > 1 ? "  " + row.count : "")
                         elide: Text.ElideRight
-                        font.pixelSize: 14
-                        font.weight: row.unread ? Font.DemiBold : Font.Normal
+                        font.pixelSize: Theme.spark ? 15 : 14
+                        font.weight: row.unread || Theme.spark ? Font.DemiBold : Font.Normal
                         color: Theme.textStrong
                     }
                     Row {
@@ -630,7 +757,7 @@ Rectangle {
                         ? row.labelTags + root.htmlEsc(row.subject || qsTr("(no subject)")) + "<font color='" + Theme.textMuted + "'>  " + root.htmlEsc(row.preview) + "</font>"
                         : row.labelTags + root.htmlEsc(row.subject || qsTr("(no subject)"))
                     elide: Text.ElideRight
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.spark ? 14 : 13
                     font.weight: row.unread ? Font.DemiBold : Font.Normal
                     color: Theme.text
                 }
@@ -639,7 +766,7 @@ Rectangle {
                     width: parent.width
                     text: row.preview
                     elide: Text.ElideRight
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.spark ? 14 : 12
                     color: Theme.textMuted
                 }
             }
@@ -673,6 +800,7 @@ Rectangle {
 
             Rectangle {
                 anchors.bottom: parent.bottom
+                visible: !Theme.spark
                 x: 62
                 width: parent.width - 62
                 height: 1

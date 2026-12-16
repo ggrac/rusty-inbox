@@ -26,6 +26,8 @@ Rectangle {
     function pageHeight() { return scroller.contentItem.contentHeight - scroller.height }
 
     color: Theme.window
+    radius: Theme.spark ? 16 : 0
+    border.color: Theme.spark ? Theme.border : "transparent"
     focus: true
 
     // the page sits over the mail view: swallow every click, hover and scroll it doesn't use,
@@ -148,7 +150,13 @@ Rectangle {
         Layout.fillWidth: true
         implicitHeight: Math.max(56, textCol.implicitHeight + 22)
         radius: 10
-        color: Theme.surface
+        color: Theme.spark ? "transparent" : Theme.surface
+        Rectangle {
+            visible: Theme.spark
+            anchors.bottom: parent.bottom
+            width: parent.width; height: 1
+            color: Theme.border
+        }
         Column {
             id: textCol
             anchors.left: parent.left
@@ -283,11 +291,13 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
+        anchors.margins: Theme.spark ? 2 : 0
         spacing: 0
 
         // page list
         Rectangle {
-            Layout.preferredWidth: 230
+            Layout.preferredWidth: Theme.spark ? Math.min(305, root.width * 0.29) : 230
+            radius: Theme.spark ? 14 : 0
             Layout.fillHeight: true
             color: Theme.sidebar
             Column {
@@ -309,10 +319,11 @@ Rectangle {
                 Repeater {
                     model: root.pages
                     delegate: Rectangle {
+                        required property int index
                         required property var modelData
                         readonly property bool current: root.page === modelData.id || (modelData.id === "accounts" && (root.page === "addAccount" || root.page === "importTb"))
                         width: parent.width
-                        height: 34
+                        height: Theme.spark ? 38 : 34
                         radius: 8
                         color: current ? Theme.navSelected : (ph.hovered ? Theme.hover : "transparent")
                         Behavior on color { ColorAnimation { duration: Theme.fast } }
@@ -323,14 +334,14 @@ Rectangle {
                             width: 18; height: 18
                             sourceSize: Qt.size(36, 36)
                             source: "qrc:/qt/qml/org/rustyinbox/icons/" + modelData.icon + ".svg"
-                            color: parent.current ? Theme.accent : Theme.icon
+                            color: Theme.spark ? Qt.hsla(0.78 - 0.052 * index, 0.88, Theme.dark ? 0.62 : 0.44, 1) : parent.current ? Theme.accent : Theme.icon
                         }
                         Text {
                             anchors.left: pic.right
                             anchors.leftMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
                             text: modelData.label
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.spark ? 15 : 14
                             font.weight: parent.current ? Font.DemiBold : Font.Normal
                             color: Theme.text
                         }
@@ -357,7 +368,7 @@ Rectangle {
                 ColumnLayout {
                     id: content
                     x: Math.max(28, (parent.width - 720) / 2)
-                    y: 28
+                    y: Theme.spark ? 42 : 28
                     width: Math.min(720, parent.width - 56)
                     spacing: 8
 
@@ -453,7 +464,7 @@ Rectangle {
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: (card.modelData.name || card.modelData.email).charAt(0).toUpperCase()
-                                                color: Theme.dark ? Theme.window : "white"
+                                                color: Theme.avatarText
                                                 font.pixelSize: 15
                                                 font.weight: Font.DemiBold
                                             }
@@ -814,6 +825,11 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 8
                         Title { text: qsTr("Appearance") }
+                        Option {
+                            label: qsTr("Template")
+                            help: qsTr("Spark uses a dark sidebar and separate cards for each message.")
+                            Choice { key: "themeTemplate"; values: ["default", "spark"]; labels: [qsTr("Default"), qsTr("Spark")] }
+                        }
                         Option {
                             label: qsTr("Theme")
                             help: qsTr("Follow the system theme (changes with it), or always use light or dark.")

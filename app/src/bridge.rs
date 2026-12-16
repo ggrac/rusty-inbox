@@ -306,8 +306,6 @@ impl qobject::Backend {
             let _ = qt_theme
                 .queue(move |mut obj: Pin<&mut qobject::Backend>| obj.as_mut().theme_changed(QString::from(&json)));
         });
-        let mode = crate::settings::get(engine::core().store(), "themeMode");
-        crate::theme::set_mode(mode.as_str().unwrap_or("system"));
         engine::on_new_mail(move |n| {
             if crate::settings::get(engine::core().store(), "notifications") != serde_json::json!(true) {
                 return;
@@ -344,6 +342,10 @@ impl qobject::Backend {
     }
 
     fn theme_json(&self) -> QString {
+        let store = engine::core().store();
+        let mode = crate::settings::get(store, "themeMode");
+        let template = crate::settings::get(store, "themeTemplate");
+        crate::theme::set_appearance(mode.as_str().unwrap_or("system"), template.as_str().unwrap_or("default"));
         QString::from(&crate::theme::current().to_string())
     }
 
@@ -370,10 +372,9 @@ impl qobject::Backend {
             return QString::from(&e);
         }
         match key.as_str() {
-            "themeMode" => {
-                crate::theme::set_mode(value.as_str().unwrap_or("system"));
-                let json = crate::theme::current().to_string();
-                self.as_mut().theme_changed(QString::from(&json));
+            "themeMode" | "themeTemplate" => {
+                let json = self.theme_json();
+                self.as_mut().theme_changed(json);
             }
             "syncMinutes" => engine::sync_now(),
             _ => {}

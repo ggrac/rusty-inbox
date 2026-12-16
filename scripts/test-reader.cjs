@@ -14,7 +14,7 @@ const context = vm.createContext({
     QuoteFolding: folding,
     initialUnread: null, lastMessages: null, translated: null, showTr: false,
     aiPanel: { sync() {}, trReady: false },
-    Theme: new Proxy({}, { get: () => "#888" }),
+    Theme: new Proxy({ spark: false, avatarFor: () => "#456" }, { get: (target, key) => target[key] ?? "#888" }),
     Qt: { locale() {} },
     qsTr: text => text,
     esc: text => String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -36,6 +36,13 @@ const run = (msgs, state = null) => {
     new vm.Script(html.match(/<script>([\s\S]*)<\/script>/)[1]);
 };
 run(messages);
+assert.doesNotMatch(html, /\.msg\{background:/);
+context.Theme.spark = true;
+run(messages);
+assert.match(html, /\.msg\{background:#888;border:1px solid #888;border-radius:16px/);
+context.Theme.spark = false;
+run(messages);
+assert.doesNotMatch(html, /\.msg\{background:/);
 assert.match(html, /id='message-1'><summary>/);
 assert.match(html, /id='message-2' open/);
 assert.match(html, /id='message-3' open/);

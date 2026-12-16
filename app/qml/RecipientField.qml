@@ -186,7 +186,7 @@ Item {
                     Text {
                         anchors.centerIn: parent
                         text: (name || address).charAt(0).toUpperCase()
-                        color: Theme.dark ? Theme.window : "white"
+                        color: Theme.avatarText
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
                     }

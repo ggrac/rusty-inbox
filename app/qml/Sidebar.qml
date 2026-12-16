@@ -5,7 +5,7 @@ import QtQuick.Controls.impl
 // Navigation: smart inbox + categories, system lists, then each account with its own folders.
 Rectangle {
     id: root
-    color: Theme.sidebar
+    color: Theme.mailSidebar
 
     property var model: ({ inbox: 0, pinned: 0, snoozed: 0, drafts: 0, categories: [], accounts: [] })
     property var spec: ({ list: "inbox" })
@@ -57,9 +57,11 @@ Rectangle {
         property string note: ""       // short text instead of a count (e.g. "Update")
         property int indent: 0
         width: parent ? parent.width : 0
-        height: 32
+        height: Theme.spark ? 35 : 32
         radius: 8
-        color: root.isCurrent(target) ? Theme.navSelected : (hover.hovered ? Theme.hover : "transparent")
+        readonly property bool current: root.isCurrent(target)
+        readonly property color sparkInk: current ? "white" : Theme.mailMuted
+        color: current ? (Theme.spark ? "#0054cc" : Theme.navSelected) : (hover.hovered ? Theme.mailHover : "transparent")
         Behavior on color { ColorAnimation { duration: Theme.fast } }
         property bool expandable: false
         property bool open: false
@@ -84,17 +86,17 @@ Rectangle {
             width: 12; height: 12
             sourceSize: Qt.size(24, 24)
             source: "qrc:/qt/qml/org/rustyinbox/icons/chevron.svg"
-            color: Theme.textMuted
+            color: Theme.spark ? item.sparkInk : Theme.mailMuted
             rotation: item.open ? 90 : 0
             Behavior on rotation { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
         }
 
         IconImage {
             id: ic
-            color: root.isCurrent(item.target) ? Theme.accent : Theme.icon
+            color: Theme.spark ? item.sparkInk : (item.current ? Theme.accent : Theme.icon)
             x: 10 + item.indent
             anchors.verticalCenter: parent.verticalCenter
-            width: 18; height: 18
+            width: Theme.spark ? 20 : 18; height: width
             sourceSize: Qt.size(36, 36)
             source: "qrc:/qt/qml/org/rustyinbox/icons/" + item.icon + ".svg"
         }
@@ -106,9 +108,9 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: item.label
             elide: Text.ElideRight
-            font.pixelSize: 14
-            font.weight: root.isCurrent(item.target) ? Font.DemiBold : Font.Normal
-            color: Theme.text
+            font.pixelSize: Theme.spark ? 15 : 14
+            font.weight: !Theme.spark && root.isCurrent(item.target) ? Font.DemiBold : Font.Normal
+            color: Theme.spark ? item.sparkInk : Theme.text
         }
         Text {
             id: badge
@@ -119,7 +121,7 @@ Rectangle {
             text: item.note !== "" ? item.note : item.count
             font.pixelSize: 12
             font.weight: item.countIsUnread ? Font.DemiBold : Font.Normal
-            color: item.countIsUnread ? Theme.accent : Theme.textMuted
+            color: Theme.spark ? item.sparkInk : (item.countIsUnread ? Theme.accent : Theme.mailMuted)
         }
     }
 
@@ -172,19 +174,19 @@ Rectangle {
         leftPadding: 10
         topPadding: 14
         bottomPadding: 4
-        font.pixelSize: 11
-        font.weight: Font.DemiBold
-        font.capitalization: Font.AllUppercase
-        color: Theme.textMuted
+        font.pixelSize: Theme.spark ? 14 : 11
+        font.weight: Theme.spark ? Font.Normal : Font.DemiBold
+        font.capitalization: Theme.spark ? Font.MixedCase : Font.AllUppercase
+        color: Theme.mailMuted
     }
 
     Rectangle {
         id: footer
         anchors.bottom: parent.bottom
         width: parent.width
-        height: 48
+        height: Theme.spark ? 62 : 48
         color: "transparent"
-        Rectangle { width: parent.width; height: 1; color: Theme.border }
+        Rectangle { width: parent.width; height: 1; color: Theme.spark ? "#404348" : Theme.border }
         NavItem {
             x: 10
             width: parent.width - 20
@@ -213,7 +215,29 @@ Rectangle {
             width: parent.width
             spacing: 1
 
+            Item {
+                visible: Theme.spark
+                width: col.width
+                height: 62
+                IconButton {
+                    anchors.right: parent.right
+                    tint: Theme.mailMuted
+                    icon: "refresh"
+                    tip: qsTr("Check for new mail")
+                    onClicked: root.syncRequested()
+                }
+                Text {
+                    x: 10; y: 22
+                    width: parent.width - 46
+                    elide: Text.ElideRight
+                    text: root.appName
+                    color: "#e0e5ed"
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                }
+            }
             Row {
+                visible: !Theme.spark
                 leftPadding: 6
                 bottomPadding: 10
                 spacing: 9
@@ -228,7 +252,7 @@ Rectangle {
                     text: root.appName
                     font.pixelSize: 19
                     font.weight: Font.DemiBold
-                    color: Theme.textStrong
+                    color: Theme.spark ? "#f1f3f6" : Theme.textStrong
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -236,10 +260,11 @@ Rectangle {
             // compose
             Rectangle {
                 id: composeBtn
+                visible: !Theme.spark
                 objectName: "composeButton"
                 width: col.width
                 height: 40
-                radius: 10
+                radius: Theme.spark ? height / 2 : 10
                 color: ch.hovered ? Qt.darker(Theme.accent, 1.08) : Theme.accent
                 scale: ct.pressed ? 0.97 : 1
                 Behavior on scale { NumberAnimation { duration: Theme.fast } }
@@ -258,18 +283,19 @@ Rectangle {
             }
             Rectangle {
                 id: syncBtn
+                visible: !Theme.spark
                 width: col.width
                 height: 36
                 radius: 8
-                color: sh.hovered ? Theme.hover : "transparent"
+                color: sh.hovered ? Theme.mailHover : "transparent"
                 scale: st.pressed ? 0.97 : 1
                 Behavior on scale { NumberAnimation { duration: Theme.fast } }
                 Behavior on color { ColorAnimation { duration: Theme.fast } }
                 Row {
                     anchors.centerIn: parent
                     spacing: 8
-                    IconImage { anchors.verticalCenter: parent.verticalCenter; width: 15; height: 15; sourceSize: Qt.size(30, 30); source: "qrc:/qt/qml/org/rustyinbox/icons/refresh.svg"; color: Theme.icon }
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: qsTr("Check for new mail"); font.pixelSize: 13; color: Theme.textMuted }
+                    IconImage { anchors.verticalCenter: parent.verticalCenter; width: 15; height: 15; sourceSize: Qt.size(30, 30); source: "qrc:/qt/qml/org/rustyinbox/icons/refresh.svg"; color: Theme.spark ? Theme.mailMuted : Theme.icon }
+                    Text { anchors.verticalCenter: parent.verticalCenter; text: qsTr("Check for new mail"); font.pixelSize: 13; color: Theme.mailMuted }
                 }
                 HoverHandler { id: sh; cursorShape: Qt.PointingHandCursor }
                 TapHandler { id: st; onTapped: root.syncRequested() }
@@ -278,7 +304,8 @@ Rectangle {
                 ToolTip.text: qsTr("Check for new mail")
             }
             Item { width: 1; height: 8 }
-            UnifiedList { list: "inbox"; label: qsTr("Smart Inbox"); icon: "inbox"; count: root.model.inbox }
+            UnifiedList { list: "inbox"; label: Theme.spark ? qsTr("Inbox") : qsTr("Smart Inbox"); icon: "inbox"; count: root.model.inbox }
+            Item { visible: Theme.spark; width: 1; height: 12 }
             Repeater {
                 model: root.model.categories
                 delegate: NavItem {
@@ -287,9 +314,10 @@ Rectangle {
                     label: root.categoryInfo[modelData.key] ? root.categoryInfo[modelData.key].label : modelData.key
                     icon: root.categoryInfo[modelData.key] ? root.categoryInfo[modelData.key].icon : "inbox"
                     count: modelData.unread
-                    indent: 14
+                    indent: Theme.spark ? 0 : 14
                 }
             }
+            Item { visible: Theme.spark; width: 1; height: 18 }
             // AI(C2): organizing lists, shown only when their feature is on
             NavItem {
                 objectName: "needsReplyEntry"
@@ -328,7 +356,7 @@ Rectangle {
                 text: qsTr("AI paused, will retry")
                 elide: Text.ElideRight
                 font.pixelSize: 12
-                color: Theme.textMuted
+                color: Theme.mailMuted
                 HoverHandler { id: statusHover }
                 ToolTip.visible: statusHover.hovered
                 ToolTip.delay: 300
@@ -340,6 +368,7 @@ Rectangle {
             UnifiedList { list: "sent"; label: qsTr("Sent"); icon: "sent" }
             UnifiedList { list: "drafts"; label: qsTr("Drafts"); icon: "drafts"; count: root.model.drafts; countIsUnread: false }
             UnifiedList { list: "scheduled"; label: qsTr("Scheduled"); icon: "send"; count: root.model.scheduled || 0; countIsUnread: false }
+            Header { visible: Theme.spark; text: qsTr("Folders") }
             UnifiedList { list: "archive"; label: qsTr("Archive"); icon: "archive" }
             UnifiedList { list: "spam"; label: qsTr("Spam"); icon: "spam" }
             UnifiedList { list: "trash"; label: qsTr("Trash"); icon: "trash" }
@@ -352,6 +381,7 @@ Rectangle {
                     anchors.right: parent.right
                     anchors.rightMargin: 4
                     anchors.bottom: parent.bottom
+                    tint: Theme.spark ? Theme.mailMuted : Theme.icon
                     size: 24
                     icon: "plus"
                     tip: qsTr("Add account")
@@ -375,7 +405,7 @@ Rectangle {
                                 width: 14; height: 14
                                 sourceSize: Qt.size(28, 28)
                                 source: "qrc:/qt/qml/org/rustyinbox/icons/chevron.svg"
-                                color: Theme.textMuted
+                                color: Theme.mailMuted
                                 rotation: root.expanded[acc.modelData.email] ? 90 : 0
                                 Behavior on rotation { NumberAnimation { duration: Theme.normal; easing.type: Theme.easing } }
                             }

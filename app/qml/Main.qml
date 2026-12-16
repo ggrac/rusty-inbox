@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtQuick.Controls.impl as Impl
 import org.rustyinbox
 import Qt.labs.platform as Platform
 
@@ -12,7 +13,7 @@ ApplicationWindow {
     visible: true
     title: backend.app_name()
     color: Theme.window
-    font.family: Theme.font !== "" ? Theme.font : Qt.application.font.family
+    font.family: Theme.spark && Qt.platform.os === "osx" ? "Avenir Next" : Theme.font !== "" ? Theme.font : Qt.application.font.family
 
     // built-in controls (menus, tooltips, scroll bars) follow the theme too
     palette.window: Theme.window
@@ -133,6 +134,7 @@ ApplicationWindow {
         toast.show(qsTr("Marked as not needed"), false)
     }
     function openSearch() {
+        if (Theme.spark) closeThread()
         searchOpen = true
         Qt.callLater(() => threadList.focusSearch())
     }
@@ -160,7 +162,11 @@ ApplicationWindow {
         }
         runSearch(text.replace(/^\?\s*/, ""))
     }
-    function runSearch(query) { select({ list: "search", query: query }) }
+    function runSearch(query) {
+        if (Theme.spark && query)
+            threadList.recentQueries = [query].concat(threadList.recentQueries.filter(q => q !== query)).slice(0, 6)
+        select({ list: "search", query: query })
+    }
     function askDone(id, query, error) {
         if (id !== askId) return           // a newer question, or the search was closed
         asking = false
@@ -611,6 +617,9 @@ ApplicationWindow {
 
     Item {
         id: page
+        readonly property bool splitInbox: Theme.spark && width >= 930 && win.spec.list !== "briefing"
+        readonly property int navWidth: Math.max(202, Math.min(266, width * 0.16))
+        readonly property int inboxWidth: Math.max(314, Math.min(440, width * 0.25))
         anchors.fill: parent
 
         RowLayout {
@@ -628,7 +637,7 @@ ApplicationWindow {
                 appName: backend.app_name()
                 updateVersion: win.updateVersion
                 onOpenSettings: (pg) => win.openSettings(pg)
-                Layout.preferredWidth: 280
+                Layout.preferredWidth: Theme.spark ? page.navWidth : 280
                 Layout.fillHeight: true
                 model: win.sidebarModel
                 spec: win.spec
@@ -639,6 +648,17 @@ ApplicationWindow {
 
             ThreadList {
                 id: threadList
+                onCompose: win.compose("new", 0)
+                onInboxSettings: win.openSettings("general")
+                bundleGroups: win.prefs.collapseAutomated
+                onChangeInbox: (index) => {
+                    settingsPage.save("smartInbox", index !== 2)
+                    if (index !== 2) {
+                        settingsPage.save("collapseAutomated", index === 0)
+                        collapsed = index === 0 ? { notifications: true, newsletters: true } : {}
+                    }
+                }
+                inboxView: win.spec.list === "inbox" && !win.spec.account && !win.spec.category && !win.spec.folder
                 visible: !(composerLoader.active && win.composeExpanded) && win.spec.list !== "briefing"
                 aiReplyMark: win.aiFeat.needsReply === true
                 showLocation: win.spec.list === "search" || win.spec.list === "contact"
@@ -655,8 +675,8 @@ ApplicationWindow {
                 onOpenSearch: win.openSearch()
                 onCloseSearch: win.closeSearch()
                 onSubmitSearch: (text, ask) => win.submitSearch(text, ask)
-                Layout.preferredWidth: readerLoader.active || composerLoader.active ? 440 : -1
-                Layout.fillWidth: !readerLoader.active && !composerLoader.active
+                Layout.preferredWidth: page.splitInbox ? page.inboxWidth : readerLoader.active || composerLoader.active ? (Theme.spark ? 310 : 440) : -1
+                Layout.fillWidth: !page.splitInbox && !readerLoader.active && !composerLoader.active
                 Layout.fillHeight: true
                 threads: win.threads
                 smart: win.smart
@@ -692,6 +712,22 @@ ApplicationWindow {
             }
 
             Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border; visible: readerLoader.active || (composerLoader.active && !win.composeExpanded) }
+
+            Rectangle {
+                visible: page.splitInbox && !composerLoader.active && !readerLoader.active
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: Theme.window
+                Impl.IconImage {
+                    anchors.centerIn: parent
+                    width: 114; height: width
+                    sourceSize: Qt.size(228, 228)
+                    source: "qrc:/qt/qml/org/rustyinbox/icons/sent.svg"
+                    rotation: -45
+                    color: Theme.icon
+                    opacity: 0.14
+                }
+            }
 
             // composer: replaces the reader (or takes the whole window when expanded)
             Loader {
@@ -752,10 +788,27 @@ ApplicationWindow {
         }
 
         // Settings: slides over the mail view
+        Rectangle {
+            anchors.fill: parent
+            visible: Theme.spark && settingsPage.shown
+            color: "#6609121e"
+            // A passive TapHandler also sees taps on the controls above it.
+            // Reject inside presses before a template change can resize the panel.
+            MouseArea {
+                anchors.fill: parent
+                onPressed: (mouse) => {
+                    const point = settingsPage.mapFromItem(this, mouse.x, mouse.y)
+                    mouse.accepted = !settingsPage.contains(point)
+                }
+                onClicked: settingsPage.shown = false
+            }
+        }
         Settings {
             id: settingsPage
             property bool shown: false
-            anchors.fill: parent
+            anchors.centerIn: parent
+            width: Theme.spark ? Math.min(parent.width, Math.max(880, Math.min(1100, parent.width * 0.78))) : parent.width
+            height: Theme.spark ? Math.min(parent.height, Math.max(600, parent.height * 0.91)) : parent.height
             backend: win.core
             visible: opacity > 0
             opacity: shown ? 1 : 0
@@ -1008,11 +1061,26 @@ ApplicationWindow {
 
     Timer {
         id: script
+        readonly property bool appearance: Qt.application.arguments.indexOf("--autotest-appearance") >= 0
         running: win.autotestDir !== "" && !win.autotestAi && !win.autotestAiLight
         interval: 1500
         repeat: true
         onTriggered: {
             const people = () => win.threads.filter(t => !t.pinned && (t.category === "personal" || !t.category))
+            if (script.appearance) {
+                switch (win.step++) {
+                case 0: threadList.layoutHeader.openPicker(); break
+                case 1: threadList.layoutHeader.pickerContent.grabToImage(r => r.saveToFile(win.autotestDir + "/layouts.png")); break
+                case 2: win.openSearch(); break
+                case 3: win.shotB("search"); break
+                case 4: win.closeSearch(); win.openSettings("appearance"); break
+                case 5: win.shotB("settings"); break
+                case 6: settingsPage.shown = false; if (people().length) win.openThread(people()[0].id); break
+                case 8: win.shotB("reader"); break
+                case 9: Qt.quit(); break
+                }
+                return
+            }
             switch (win.step++) {
             case 0: win.log("start"); win.shot("1-smart-inbox"); break
             case 1: win.picked.a = people()[0].id; win.openThread(win.picked.a); break

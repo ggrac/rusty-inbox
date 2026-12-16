@@ -6,6 +6,12 @@ import QtQuick
 QtObject {
     id: t
     property bool dark: false
+    property bool spark: false
+    readonly property color avatarText: dark && !spark ? window : "white"
+    // The mail navigation stays dark even when Spark's content is light.
+    readonly property color mailSidebar: spark ? (dark ? "#202123" : "#282a2e") : sidebar
+    readonly property color mailHover: spark ? "#383c43" : hover
+    readonly property color mailMuted: spark ? "#a3afbf" : textMuted
     property string font: ""
     property color window: "#ffffff"
     property color list: "#ffffff"

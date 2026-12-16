@@ -109,7 +109,7 @@ Rectangle {
         web.runJavaScript("(function(){var e=document.getElementById('message-" + Number(id) + "');if(e){e.open=true;requestAnimationFrame(()=>{e.querySelectorAll('iframe').forEach(fit);e.scrollIntoView({block:'start'});e.querySelector('summary').focus({preventScroll:true})})}})()")
     }
     function css(c) { return String(c) }
-    function fontStack() { return (Theme.font ? "'" + Theme.font + "'," : "") + "sans-serif" }
+    function fontStack() { return Theme.spark ? "'Avenir Next', -apple-system, system-ui, sans-serif" : (Theme.font ? "'" + Theme.font + "'," : "") + "sans-serif" }
     // loadHtml encodes its argument as a data URL (Chromium's URL-size limit).
     // Only a tiny bootstrap goes through it; mail is written into that document
     // through IPC, keeping the same sandboxed message frames and no disk copies.
@@ -147,6 +147,7 @@ Rectangle {
     Connections {
         target: Theme
         // after the whole palette has switched (Theme.apply sets the colours one by one)
+        function onSparkChanged() { Qt.callLater(root.rerender) }
         function onWindowChanged() { Qt.callLater(root.rerender) }
     }
 
@@ -194,6 +195,8 @@ Rectangle {
                 + "</head><body>" + body + "</body></html>"
             const files = attachmentChips((m.attachments || []).filter(a => !a.inline))
             const fromName = m.from && m.from !== m.fromAddr ? m.from : ""
+            const initials = (m.from || m.fromAddr || "?").trim().split(/\s+/).slice(0, 2).map(word => word.charAt(0)).join("").toUpperCase()
+            const badge = Theme.spark ? "<span class='avatar' style='background:" + css(Theme.avatarFor(m.fromAddr)) + "'>" + esc(initials) + "</span>" : ""
             const recipients = [[qsTr("To"), m.to], [qsTr("Cc"), m.cc], [qsTr("Bcc"), m.bcc]]
                 .filter(r => (r[1] || []).length)
                 .map(r => "<span class='rcpt'><span class='lbl'>" + r[0] + ":</span> " + people(r[1]) + "</span>")
@@ -213,13 +216,13 @@ Rectangle {
             if (firstUnread && m.id === firstUnread.id)
                 parts.push("<div class='new-marker'>" + esc(qsTr("New messages")) + "</div>")
             parts.push("<details class='msg" + (isNew ? " is-new" : "") + "' id='" + messageId + "'" + (expanded ? " open" : "") + "><summary>"
-                + "<span class='summary-from'>" + esc(m.from) + "</span>"
+                + badge + "<span class='summary-from'>" + esc(m.from) + "</span>"
                 + (isNew ? "<span class='new-label'>" + esc(qsTr("New")) + "</span>" : "")
                 + "<span class='date'>" + esc(new Date(m.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm")) + "</span>"
                 + "<span class='preview'>" + esc((m.preview || m.text || "").replace(/\s+/g, " ").substring(0, 160)) + "</span>"
-                + "</summary><header><div class='top'><div class='from'>"
+                + "</summary><header>" + badge + "<div class='top'><div class='from'>"
                 + personLink(m.fromAddr, fromName, "who", m.from)
-                + (fromName ? " " + personLink(m.fromAddr, fromName, "addr", "<" + m.fromAddr + ">") : "") + "</div>"
+                + (fromName && !Theme.spark ? " " + personLink(m.fromAddr, fromName, "addr", "<" + m.fromAddr + ">") : "") + "</div>"
                 + "<span class='date'>" + esc(new Date(m.date).toLocaleString(Qt.locale(), "ddd d MMM yyyy, hh:mm")) + "</span></div>"
                 + (recipients ? "<div class='to'>" + recipients + "</div>" : "") + "</header>"
                 + context + banner + "<div class='paper'><iframe data-plain='" + (!tr && !m.html) + "' data-translated='" + !!tr + "' sandbox='allow-same-origin allow-popups' srcdoc=\"" + esc(doc) + "\"></iframe></div>"
@@ -230,6 +233,11 @@ Rectangle {
             + "body{margin:0;padding:18px 32px 40px;font-family:" + fontStack() + ";background:" + css(Theme.window) + ";color:" + css(Theme.text) + "}"
             + "h1{font-size:22px;font-weight:600;margin:0 0 14px;unicode-bidi:plaintext;color:" + css(Theme.textStrong) + "}"
             + ".msg{border-bottom:1px solid " + css(Theme.border) + ";padding:14px 0}"
+            + (Theme.spark
+                ? "body{padding:12px 16px 40px}h1{font-size:17px;line-height:1.4}"
+                  + ".msg{background:" + css(Theme.list) + ";border:1px solid " + css(Theme.border)
+                  + ";border-radius:16px;padding:14px 18px;margin-bottom:12px}"
+                : "")
             + "summary{cursor:pointer;padding:4px;border-radius:4px}summary:focus-visible,button:focus-visible{outline:2px solid " + css(Theme.accent) + ";outline-offset:3px}"
             + ".summary-from{font-weight:600;margin-right:12px}summary .date{float:right}.preview{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:" + css(Theme.textMuted) + ";font-size:13px;margin:6px 0 0 18px}"
             + "details[open]>summary{margin-bottom:14px}details[open]>summary .preview{display:none}"
@@ -237,6 +245,10 @@ Rectangle {
             + ".reader-controls{display:flex;gap:12px;margin-bottom:12px}.reader-controls button{font:inherit;font-size:12px;color:" + css(Theme.text) + ";background:" + css(Theme.surface) + ";border:1px solid " + css(Theme.border) + ";border-radius:5px;padding:6px 10px;cursor:pointer}"
             + ".reply-context{font-size:12px;color:" + css(Theme.textMuted) + ";margin:0 0 12px}.reply-context a{color:" + css(Theme.accent) + "}"
             + ".message-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}.message-actions a{font-size:13px;padding:6px 10px;border:1px solid " + css(Theme.border) + ";border-radius:5px}"
+            + (Theme.spark ? ".msg .message-actions a,body .reader-controls button{border-radius:18px}"
+                + "body .reader-controls{justify-content:flex-end;margin-top:-4px;gap:6px}"
+                + "body .reader-controls button{border:0;background:transparent;padding:2px 6px;color:" + css(Theme.icon) + "}"
+                + "body .reader-controls button:hover{color:" + css(Theme.accent) + "}" : "")
             + ".message-actions a:hover{background:" + css(Theme.hover) + "}.reply-context a:hover{text-decoration:underline}.message-actions a:focus-visible,.reply-context a:focus-visible{outline:2px solid " + css(Theme.accent) + ";outline-offset:2px}"
             + "header{font-size:14px;margin-bottom:10px}.addr,.to{color:" + css(Theme.textMuted) + ";font-size:12px}"
             + ".top{display:flex;justify-content:space-between;gap:16px;align-items:baseline}"
@@ -258,6 +270,17 @@ Rectangle {
             + ".att .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}.att .size{color:" + css(Theme.textMuted) + ";font-size:11px}"
             + ".att.busy{opacity:.6;pointer-events:none}.att.busy .open svg{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}"
             + "a.saveall{display:inline-flex;align-items:center;gap:5px;color:" + css(Theme.accent) + ";cursor:pointer}a.saveall svg{color:" + css(Theme.accent) + "}a.saveall:hover{text-decoration:underline}"
+            + (Theme.spark
+                ? "body{padding:4px 14px 40px}h1{font-size:16px;margin:0 2px 12px;overflow-wrap:anywhere}"
+                  + ".avatar{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:50%;color:white;font-size:11px;font-weight:600;margin-right:10px}"
+                  + "summary{list-style:none;font-size:15px}summary::-webkit-details-marker{display:none}"
+                  + "details[open]>summary{float:right;margin:0 0 0 6px;padding:0 4px;color:" + css(Theme.icon) + "}"
+                  + "details[open]>summary>*{display:none}details[open]>summary:after{content:'⌃';font-size:18px}"
+                  + "header{min-height:32px;padding-left:40px;overflow-wrap:anywhere;margin-bottom:16px}"
+                  + "header .avatar{float:left;margin-left:-40px}.from{font-size:15px}.date{font-size:12px}"
+                  + ".to a.person{color:" + css(Theme.accent) + "}.paper{clear:both}.preview{margin-left:40px}"
+                  + (msgs.length < 2 ? ".reader-controls,.new-marker{display:none}" : "")
+                : "")
             + "</style></head><body><h1>" + subject + "</h1>"
             + "<nav class='reader-controls' aria-label='" + esc(qsTr("Conversation display")) + "'><button id='expand-all'>" + esc(qsTr("Expand all")) + "</button><button id='collapse-older'>" + esc(qsTr("Collapse older messages")) + "</button></nav>" + parts.join("")
             + "<script>function fit(f){try{if(!f.closest('details.msg').open)return;f.style.height='0px';f.style.height=Math.max(f.contentDocument.body.scrollHeight,f.contentDocument.documentElement.scrollHeight)+'px'}catch(e){}}"
@@ -283,14 +306,22 @@ Rectangle {
     Rectangle {
         id: bar
         width: parent.width
-        height: 48
+        Rectangle {
+            visible: Theme.spark
+            x: 10; anchors.verticalCenter: parent.verticalCenter
+            width: 65 + primaryTools.spacing * 2; height: 34; radius: 17
+            color: Theme.surface
+            border.color: Theme.border
+        }
+        height: Theme.spark ? 82 : 48
         color: Theme.window
         z: 1
         Row {
+            id: primaryTools
             x: 12
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
-            IconButton { icon: "back"; tip: qsTr("Close (Esc)"); onClicked: root.close() }
+            spacing: Theme.spark ? Math.max(0, Math.min(14, (bar.width - 376) / 9)) : 4
+            IconButton { icon: Theme.spark ? "close" : "back"; tip: qsTr("Close (Esc)"); onClicked: root.close() }
             Rectangle { width: 1; height: 22; color: Theme.border; anchors.verticalCenter: parent.verticalCenter }
             IconButton {
                 readonly property bool isDone: root.listName === "done" || !!(root.thread && root.thread.done)
@@ -329,12 +360,13 @@ Rectangle {
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
+            visible: !Theme.spark || bar.width > 415
             spacing: 4
             IconButton { icon: "reply"; tip: qsTr("Reply to latest message (R)"); onClicked: root.respond("reply") }
             IconButton { icon: "reply-all"; tip: qsTr("Reply all to latest message (A)"); onClicked: root.respond("replyAll") }
             IconButton { icon: "forward"; tip: qsTr("Forward latest message (F)"); onClicked: root.respond("forward") }
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        Rectangle { visible: !Theme.spark; anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
     }
 
     // quick reply bar at the bottom of the conversation
